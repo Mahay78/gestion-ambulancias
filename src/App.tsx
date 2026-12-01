@@ -310,7 +310,9 @@ export function App() {
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('pizarra');
+  const [fleetSubTab, setFleetSubTab] = useState<'vehicles' | 'preventive'>('vehicles');
+  const [ordersSubTab, setOrdersSubTab] = useState<'orders' | 'workshops'>('orders');
   const [currentRole, setCurrentRole] = useState<UserRole>(() =>
     safeLoadFromStorage<UserRole>(`${STORAGE_KEY}_role`, 'Encargado')
   );
@@ -2670,12 +2672,6 @@ export function App() {
     encargadoOnly?: boolean;
   }[] = [
     {
-      id: 'dashboard',
-      label: 'Panel / Disponibilidad',
-      shortLabel: 'Inicio',
-      icon: <LayoutDashboard className="w-4 h-4" />,
-    },
-    {
       id: 'pizarra',
       label: 'Pizarra (Por hacer)',
       shortLabel: 'Pizarra',
@@ -2694,32 +2690,17 @@ export function App() {
     },
     {
       id: 'fleet',
-      label: `Flota (${ambulances.length}) y Documentos`,
+      label: `Flota (${ambulances.length}) y Preventivo`,
       shortLabel: 'Flota',
       icon: <Truck className="w-4 h-4" />,
       badge: ambulances.length,
     },
     {
       id: 'workorders',
-      label: 'Órdenes Externas',
+      label: 'Órdenes y Talleres',
       shortLabel: 'Órdenes',
       icon: <Wrench className="w-4 h-4" />,
       badge: workOrders.filter((w) => w.status !== 'Cerrada').length,
-      encargadoOnly: true,
-    },
-    {
-      id: 'workshops',
-      label: 'Talleres Externos',
-      shortLabel: 'Talleres',
-      icon: <Building2 className="w-4 h-4" />,
-      badge: workshops.length,
-      encargadoOnly: true,
-    },
-    {
-      id: 'preventive',
-      label: 'Mantenimiento Preventivo',
-      shortLabel: 'Preventivo',
-      icon: <CalendarClock className="w-4 h-4" />,
       encargadoOnly: true,
     },
     {
@@ -2728,6 +2709,12 @@ export function App() {
       shortLabel: 'Stock',
       icon: <Package className="w-4 h-4" />,
       badge: spareParts.filter((p) => p.stockQuantity <= p.minStockAlert).length,
+    },
+    {
+      id: 'dashboard',
+      label: 'Panel / Disponibilidad',
+      shortLabel: 'Inicio',
+      icon: <LayoutDashboard className="w-4 h-4" />,
     },
   ];
 
@@ -3317,7 +3304,7 @@ export function App() {
                   {navItems.find((n) => n.id === activeTab)?.label || 'Panel General'}
                 </span>
                 <span className="hidden md:inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                  21 Ambulancias • Talleres Externos
+                  {ambulances.length} Ambulancias • Talleres Externos
                 </span>
               </div>
               <p className="hidden sm:block text-[11px] sm:text-xs text-slate-400 truncate">
@@ -3718,12 +3705,20 @@ export function App() {
             initialSelectedAmbulanceId={qrSelectedAmbId}
             onNavigateToUnitTab={(tab, ambId) => {
               setQrSelectedAmbId(ambId);
-              if (
+              if (tab === 'preventive') {
+                setActiveTab('fleet');
+                setFleetSubTab(
+                  currentRole === 'Encargado' ? 'preventive' : 'vehicles'
+                );
+              } else if (
                 currentRole === 'Operador' &&
-                (tab === 'workorders' || tab === 'preventive')
+                tab === 'workorders'
               ) {
                 setActiveTab('fleet');
+                setFleetSubTab('vehicles');
               } else {
+                if (tab === 'workorders') setOrdersSubTab('orders');
+                if (tab === 'fleet') setFleetSubTab('vehicles');
                 setActiveTab(tab);
               }
             }}
@@ -3740,46 +3735,84 @@ export function App() {
           />
         )}
 
-        {activeTab === 'fleet' && (
-          <FleetView
-            ambulances={ambulances}
-            spareParts={spareParts}
-            workOrders={workOrders}
-            checklists={checklists}
-            preventiveSchedules={preventiveSchedules}
-            stockMovements={stockMovements}
-            workshops={workshops}
-            initialSelectedAmbulanceId={qrSelectedAmbId}
-            onAddAmbulance={handleAddAmbulance}
-            onUpdateAmbulance={handleUpdateAmbulance}
-            onDeleteAmbulance={handleDeleteAmbulance}
-            onUpdateStatus={handleUpdateAmbulanceStatus}
-            onUpdateMileage={handleUpdateMileage}
-            onUpdateLegalDates={handleUpdateLegalDates}
-            onUpdateVehicleDocument={handleUpdateVehicleDocument}
-            onLoadVehicleDocFile={handleLoadVehicleDocFile}
-            onOpenUnitDriveFolder={handleOpenUnitDriveFolder}
-            onUpdateBodyAndVisualState={handleUpdateBodyAndVisualState}
-            onRestockVehiclePart={handleRestockVehiclePart}
-            onUpdateVehiclePartQty={handleUpdateVehiclePartQty}
-            onAddPartToVehicleOnboard={handleAddPartToVehicleOnboard}
-            onRemovePartFromVehicleOnboard={handleRemovePartFromVehicleOnboard}
-          />
-        )}
+        {(activeTab === 'fleet' || activeTab === 'preventive') && (
+          <div className="space-y-4">
+            {currentRole === 'Encargado' && (
+              <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('fleet');
+                    setFleetSubTab('vehicles');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+                    fleetSubTab === 'vehicles' && activeTab === 'fleet'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Truck className="w-4 h-4" />
+                  Vehículos y Documentación ({ambulances.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('fleet');
+                    setFleetSubTab('preventive');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+                    fleetSubTab === 'preventive' || activeTab === 'preventive'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <CalendarClock className="w-4 h-4" />
+                  Mantenimiento Preventivo
+                </button>
+              </div>
+            )}
 
-        {activeTab === 'preventive' && (
-          <PreventiveView
-            ambulances={ambulances}
-            schedules={preventiveSchedules}
-            onAddSchedule={handleAddSchedule}
-            onAddSchedulesBulk={handleAddSchedulesBulk}
-            onUpdateSchedule={handleUpdateSchedule}
-            onDeleteSchedule={handleDeleteSchedule}
-            onCompletePreventive={handleCompletePreventive}
-            onGenerateWorkOrderFromPreventive={
-              handleGenerateWorkOrderFromPreventive
-            }
-          />
+            {fleetSubTab === 'preventive' || activeTab === 'preventive' ? (
+              <PreventiveView
+                ambulances={ambulances}
+                schedules={preventiveSchedules}
+                onAddSchedule={handleAddSchedule}
+                onAddSchedulesBulk={handleAddSchedulesBulk}
+                onUpdateSchedule={handleUpdateSchedule}
+                onDeleteSchedule={handleDeleteSchedule}
+                onCompletePreventive={handleCompletePreventive}
+                onGenerateWorkOrderFromPreventive={(sched) => {
+                  handleGenerateWorkOrderFromPreventive(sched);
+                  setOrdersSubTab('orders');
+                }}
+              />
+            ) : (
+              <FleetView
+                ambulances={ambulances}
+                spareParts={spareParts}
+                workOrders={workOrders}
+                checklists={checklists}
+                preventiveSchedules={preventiveSchedules}
+                stockMovements={stockMovements}
+                workshops={workshops}
+                initialSelectedAmbulanceId={qrSelectedAmbId}
+                onAddAmbulance={handleAddAmbulance}
+                onUpdateAmbulance={handleUpdateAmbulance}
+                onDeleteAmbulance={handleDeleteAmbulance}
+                onUpdateStatus={handleUpdateAmbulanceStatus}
+                onUpdateMileage={handleUpdateMileage}
+                onUpdateLegalDates={handleUpdateLegalDates}
+                onUpdateVehicleDocument={handleUpdateVehicleDocument}
+                onLoadVehicleDocFile={handleLoadVehicleDocFile}
+                onOpenUnitDriveFolder={handleOpenUnitDriveFolder}
+                onUpdateBodyAndVisualState={handleUpdateBodyAndVisualState}
+                onRestockVehiclePart={handleRestockVehiclePart}
+                onUpdateVehiclePartQty={handleUpdateVehiclePartQty}
+                onAddPartToVehicleOnboard={handleAddPartToVehicleOnboard}
+                onRemovePartFromVehicleOnboard={handleRemovePartFromVehicleOnboard}
+              />
+            )}
+          </div>
         )}
 
         {activeTab === 'checklist' && (
@@ -3795,33 +3828,69 @@ export function App() {
           />
         )}
 
-        {activeTab === 'workorders' && (
-          <WorkOrdersView
-            ambulances={ambulances}
-            workshops={workshops}
-            workOrders={workOrders}
-            spareParts={spareParts}
-            onCreateWorkOrder={handleCreateWorkOrder}
-            onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
-            onAddPartToWorkOrder={handleAddPartToWorkOrder}
-            onRemovePartFromWorkOrder={handleRemovePartFromWorkOrder}
-            onUpdateWorkOrderDetails={handleUpdateWorkOrderDetails}
-            onUpdateWorkOrderSignatureAndPhotos={
-              handleUpdateWorkOrderSignatureAndPhotos
-            }
-          />
-        )}
+        {(activeTab === 'workorders' || activeTab === 'workshops') && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('workorders');
+                  setOrdersSubTab('orders');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+                  ordersSubTab === 'orders' && activeTab === 'workorders'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Wrench className="w-4 h-4" />
+                Órdenes Externas (
+                {workOrders.filter((w) => w.status !== 'Cerrada').length} abiertas)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('workorders');
+                  setOrdersSubTab('workshops');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+                  ordersSubTab === 'workshops' || activeTab === 'workshops'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Building2 className="w-4 h-4" />
+                Talleres Externos ({workshops.length})
+              </button>
+            </div>
 
-        {activeTab === 'workshops' && (
-          <WorkshopsView
-            workshops={workshops}
-            workOrders={workOrders}
-            ambulances={ambulances}
-            currentRole={currentRole}
-            onAddWorkshop={handleAddWorkshop}
-            onUpdateWorkshop={handleUpdateWorkshop}
-            onDeleteWorkshop={handleDeleteWorkshop}
-          />
+            {ordersSubTab === 'workshops' || activeTab === 'workshops' ? (
+              <WorkshopsView
+                workshops={workshops}
+                workOrders={workOrders}
+                ambulances={ambulances}
+                currentRole={currentRole}
+                onAddWorkshop={handleAddWorkshop}
+                onUpdateWorkshop={handleUpdateWorkshop}
+                onDeleteWorkshop={handleDeleteWorkshop}
+              />
+            ) : (
+              <WorkOrdersView
+                ambulances={ambulances}
+                workshops={workshops}
+                workOrders={workOrders}
+                spareParts={spareParts}
+                onCreateWorkOrder={handleCreateWorkOrder}
+                onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
+                onAddPartToWorkOrder={handleAddPartToWorkOrder}
+                onRemovePartFromWorkOrder={handleRemovePartFromWorkOrder}
+                onUpdateWorkOrderDetails={handleUpdateWorkOrderDetails}
+                onUpdateWorkOrderSignatureAndPhotos={
+                  handleUpdateWorkOrderSignatureAndPhotos
+                }
+              />
+            )}
+          </div>
         )}
 
         {activeTab === 'parts' && (

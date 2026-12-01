@@ -106,6 +106,8 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
   const [showPartsDeliveryModal, setShowPartsDeliveryModal] = useState(false);
   const [partsReceivedByInput, setPartsReceivedByInput] = useState('');
+  const [confirmCloseWo, setConfirmCloseWo] = useState<WorkOrder | null>(null);
+  const [closeNote, setCloseNote] = useState('');
 
   // Selector para suministrar pieza propia a la Orden Externa activa
   const [partIdToAdd, setPartIdToAdd] = useState<string>(
@@ -494,12 +496,20 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                                 <button
                                   key={step.status}
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    if (
+                                      step.status === 'Cerrada' &&
+                                      selectedWo.status !== 'Cerrada'
+                                    ) {
+                                      setCloseNote(selectedWo.workshopReport || '');
+                                      setConfirmCloseWo(selectedWo);
+                                      return;
+                                    }
                                     onUpdateWorkOrderStatus(
                                       selectedWo.id,
                                       step.status
-                                    )
-                                  }
+                                    );
+                                  }}
                                   className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
                                     isActive
                                       ? `${step.activeCls} shadow-xs`
@@ -1354,6 +1364,72 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                   Imprimir / PDF Albarán
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmCloseWo && (
+        <div
+          onClick={() => setConfirmCloseWo(null)}
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+          >
+            <div className="flex items-center gap-3 text-emerald-700">
+              <div className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  ¿Cerrar orden {confirmCloseWo.code}?
+                </h3>
+                <p className="text-slate-500">
+                  La ambulancia pasará a{' '}
+                  <strong className="text-emerald-700">Disponible</strong> (si no
+                  tiene otra orden en taller) y se archivará el parte.
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Informe / nota final de cierre (opcional)
+              </label>
+              <textarea
+                rows={3}
+                value={closeNote}
+                onChange={(e) => setCloseNote(e.target.value)}
+                placeholder="Qué se ha reparado o comprobado..."
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmCloseWo(null)}
+                className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = closeNote.trim();
+                  if (trimmed && trimmed !== (confirmCloseWo.workshopReport || '')) {
+                    onUpdateWorkOrderDetails(confirmCloseWo.id, {
+                      workshopReport: trimmed,
+                    });
+                  }
+                  onUpdateWorkOrderStatus(confirmCloseWo.id, 'Cerrada');
+                  setConfirmCloseWo(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+              >
+                Sí, Cerrar Orden
+              </button>
             </div>
           </div>
         </div>
