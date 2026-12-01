@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { recordAppError } from '../utils/errorLogger';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -20,6 +21,10 @@ export class ErrorBoundary extends React.Component<
       hasError: true,
       message: error?.message || 'Error inesperado en la interfaz.',
     };
+  }
+
+  componentDidCatch(error: Error) {
+    recordAppError('ErrorBoundary', error);
   }
 
   render() {

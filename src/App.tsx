@@ -119,6 +119,12 @@ import {
   markUnitReportImportedInDrive,
 } from './utils/driveSync';
 import {
+  loadPendingSyncKeys,
+  savePendingSyncKeys,
+  mergeCollectionById,
+} from './utils/syncMerge';
+import { recordAppError } from './utils/errorLogger';
+import {
   LayoutDashboard,
   Truck,
   CalendarClock,
@@ -376,7 +382,9 @@ export function App() {
   const [driveSecretToken, setDriveSecretToken] = useState<string>(() =>
     getDriveSecretToken()
   );
-  const dirtyKeysRef = useRef<Set<FleetCollectionKey>>(new Set());
+  const dirtyKeysRef = useRef<Set<FleetCollectionKey>>(
+    new Set(loadPendingSyncKeys() as FleetCollectionKey[])
+  );
   const prevSyncSnapshotRef = useRef<{
     ambulances: Ambulance[];
     workshops: ExternalWorkshop[];
@@ -472,9 +480,19 @@ export function App() {
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    const handleWinError = (ev: ErrorEvent) => {
+      recordAppError('WindowError', ev.error || ev.message);
+    };
+    const handleUnhandled = (ev: PromiseRejectionEvent) => {
+      recordAppError('UnhandledRejection', ev.reason);
+    };
+    window.addEventListener('error', handleWinError);
+    window.addEventListener('unhandledrejection', handleUnhandled);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('error', handleWinError);
+      window.removeEventListener('unhandledrejection', handleUnhandled);
     };
   }, []);
 
@@ -532,35 +550,75 @@ export function App() {
         (partial, updatedAt) => {
           isApplyingRemoteRef.current = true;
           if (partial.ambulances) {
-            setAmbulances(
-              mergePreservingLocalDocFiles(
-                hydrateAmbulancesWithFullFleet(partial.ambulances as Ambulance[]),
-                ambulancesRef.current
+            const merged = mergeCollectionById(
+              ambulancesRef.current,
+              hydrateAmbulancesWithFullFleet(partial.ambulances as Ambulance[]),
+              dirtyKeysRef.current.has('ambulances')
+            );
+            setAmbulances(mergePreservingLocalDocFiles(merged, ambulancesRef.current));
+          }
+          if (partial.workshops) {
+            setWorkshops((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.workshops as ExternalWorkshop[],
+                dirtyKeysRef.current.has('workshops')
               )
             );
           }
-          if (partial.workshops) {
-            setWorkshops(partial.workshops as ExternalWorkshop[]);
-          }
           if (partial.preventiveSchedules) {
-            setPreventiveSchedules(
-              partial.preventiveSchedules as PreventiveSchedule[]
+            setPreventiveSchedules((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.preventiveSchedules as PreventiveSchedule[],
+                dirtyKeysRef.current.has('preventiveSchedules')
+              )
             );
           }
           if (partial.checklists) {
-            setChecklists(partial.checklists as FleetChecklist[]);
+            setChecklists((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.checklists as FleetChecklist[],
+                dirtyKeysRef.current.has('checklists')
+              )
+            );
           }
           if (partial.workOrders) {
-            setWorkOrders(hydrateWorkOrders(partial.workOrders as WorkOrder[]));
+            setWorkOrders((prev) =>
+              mergeCollectionById(
+                prev,
+                hydrateWorkOrders(partial.workOrders as WorkOrder[]),
+                dirtyKeysRef.current.has('workOrders')
+              )
+            );
           }
           if (partial.spareParts) {
-            setSpareParts(hydrateSpareParts(partial.spareParts as SparePart[]));
+            setSpareParts((prev) =>
+              mergeCollectionById(
+                prev,
+                hydrateSpareParts(partial.spareParts as SparePart[]),
+                dirtyKeysRef.current.has('spareParts')
+              )
+            );
           }
           if (partial.stockMovements) {
-            setStockMovements(partial.stockMovements as StockMovement[]);
+            setStockMovements((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.stockMovements as StockMovement[],
+                dirtyKeysRef.current.has('stockMovements')
+              )
+            );
           }
           if (partial.auditLogs) {
-            setAuditLogs(partial.auditLogs as AuditLogEntry[]);
+            setAuditLogs((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.auditLogs as AuditLogEntry[],
+                dirtyKeysRef.current.has('auditLogs')
+              )
+            );
           }
           setRealtimeLive(true);
           setFirebaseStatusMsg(
@@ -993,11 +1051,13 @@ export function App() {
     };
 
     if (dirtyKeysRef.current.size === 0) return;
+    savePendingSyncKeys(dirtyKeysRef.current);
 
     const timer = setTimeout(() => {
       const keysToPush = Array.from(dirtyKeysRef.current);
       if (keysToPush.length === 0) return;
       dirtyKeysRef.current.clear();
+      savePendingSyncKeys([]);
       const nowIso = new Date().toISOString();
       pushFleetStateToFirebase(
         {
@@ -1020,6 +1080,8 @@ export function App() {
           setRealtimeLive(true);
         } else {
           keysToPush.forEach((k) => dirtyKeysRef.current.add(k));
+          savePendingSyncKeys(dirtyKeysRef.current);
+          recordAppError('FirebaseSync', res.error || 'Error al sincronizar');
           setRealtimeLive(false);
           setFirebaseStatusMsg(
             `⚠️ Error al sincronizar: ${res.error || 'reintentando en el próximo cambio'}`
