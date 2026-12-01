@@ -24,6 +24,13 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
+import {
+  FirebaseStorage,
+  getDownloadURL,
+  getStorage,
+  ref as storageRef,
+  uploadString,
+} from 'firebase/storage';
 import { submitUnitReportToDriveFallback } from './driveSync';
 
 export const DEFAULT_FIREBASE_CONFIG = {
@@ -71,14 +78,15 @@ export const LOCAL_CLIENT_ID =
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
+let cachedStorage: FirebaseStorage | null = null;
 
 export const getFirebaseServices = (
   projectId = DEFAULT_FIREBASE_CONFIG.projectId,
   apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
-): { app: FirebaseApp; db: Firestore; auth: Auth } => {
+): { app: FirebaseApp; db: Firestore; auth: Auth; storage: FirebaseStorage } => {
   const existing = getApps().find((a) => a.name === `ambufleet-${projectId}`);
-  if (existing && cachedApp === existing && cachedDb && cachedAuth) {
-    return { app: cachedApp, db: cachedDb, auth: cachedAuth };
+  if (existing && cachedApp === existing && cachedDb && cachedAuth && cachedStorage) {
+    return { app: cachedApp, db: cachedDb, auth: cachedAuth, storage: cachedStorage };
   }
 
   const app =
@@ -105,10 +113,12 @@ export const getFirebaseServices = (
   }
 
   const auth = getAuth(app);
+  const storage = getStorage(app);
   cachedApp = app;
   cachedDb = db;
   cachedAuth = auth;
-  return { app, db, auth };
+  cachedStorage = storage;
+  return { app, db, auth, storage };
 };
 
 export const signInFirebaseWithEmail = async (
@@ -679,6 +689,35 @@ export const fetchLastUnitReportByPlate = async (
 
 const buildVehicleDocKey = (ambulanceId: string, docType: string): string =>
   `${ambulanceId}__${docType.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+export const uploadVehicleDocToStorage = async (
+  ambulanceCodeOrId: string,
+  docType: string,
+  fileName: string,
+  fileDataUrl: string,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; fileUrl?: string; error?: string }> => {
+  try {
+    const { storage } = getFirebaseServices(projectId, apiKey);
+    const safeUnit = ambulanceCodeOrId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeType = docType.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeFile = (fileName || 'documento').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const path = `vehiculos/${safeUnit}/${safeType}_${Date.now()}_${safeFile}`;
+    const fileRef = storageRef(storage, path);
+    await uploadString(fileRef, fileDataUrl, 'data_url');
+    const fileUrl = await getDownloadURL(fileRef);
+    return { ok: true, fileUrl };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Error al subir el documento a Firebase Storage.',
+    };
+  }
+};
 
 export const saveVehicleDocFileToFirebase = async (
   ambulanceId: string,

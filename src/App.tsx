@@ -91,6 +91,7 @@ import {
   subscribeClosedReports,
   saveVehicleDocFileToFirebase,
   fetchVehicleDocFileFromFirebase,
+  uploadVehicleDocToStorage,
 } from './utils/firebaseSync';
 const UnitReportView = lazy(() =>
   import('./components/UnitReportView').then((m) => ({
@@ -1375,6 +1376,32 @@ export function App() {
       const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
 
       if (cloudConfig.enabled && isOnline) {
+        void uploadVehicleDocToStorage(
+          `${targetAmb.code}_${targetAmb.plate}`,
+          updatedDoc.type,
+          updatedDoc.fileName || 'documento',
+          updatedDoc.fileDataUrl,
+          pid,
+          key
+        ).then((storageRes) => {
+          if (storageRes.ok && storageRes.fileUrl) {
+            setAmbulances((prev) =>
+              prev.map((a) => {
+                if (a.id !== ambulanceId) return a;
+                const currentDocs = ensureAmbulanceDocuments(a);
+                return {
+                  ...a,
+                  documents: currentDocs.map((d) =>
+                    d.type === updatedDoc.type
+                      ? { ...d, fileUrl: storageRes.fileUrl }
+                      : d
+                  ),
+                };
+              })
+            );
+          }
+        });
+
         void saveVehicleDocFileToFirebase(
           ambulanceId,
           updatedDoc.type,

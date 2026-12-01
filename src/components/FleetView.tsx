@@ -1011,6 +1011,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
                                       });
                                       return;
                                     }
+                                    if (doc.fileUrl) {
+                                      window.open(
+                                        doc.fileUrl,
+                                        '_blank',
+                                        'noopener,noreferrer'
+                                      );
+                                      return;
+                                    }
                                     if (doc.hasStoredFile && onLoadVehicleDocFile) {
                                       const loaded = await onLoadVehicleDocFile(
                                         selectedAmb.id,
@@ -1024,16 +1032,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
                                         return;
                                       }
                                     }
-                                    if (doc.fileUrl) {
-                                      window.open(
-                                        doc.fileUrl,
-                                        '_blank',
-                                        'noopener,noreferrer'
-                                      );
-                                      return;
-                                    }
                                     alert(
-                                      'El archivo se guardó en el dispositivo original y supera el límite para sincronizarse en Firestore (configura Google Drive para compartir PDFs grandes).'
+                                      'El archivo se guardó en el dispositivo original y supera el límite para sincronizarse en Firestore (activa Firebase Storage en Firebase Console para compartir PDFs grandes).'
                                     );
                                   }}
                                   className="px-2 py-1 rounded bg-blue-100 text-blue-800 font-bold text-[11px] flex items-center gap-1 hover:bg-blue-200"
