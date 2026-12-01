@@ -283,13 +283,15 @@ export interface WorkOrder {
 }
 
 export type PartCategory =
+  | 'Piezas de Coche / Mecánica General'
   | 'Filtros y Lubricantes'
   | 'Frenos'
   | 'Eléctrico y Prioritarios'
   | 'Motor y Transmisión'
   | 'Suspensión y Neumáticos'
   | 'Carrocería y Célula Sanitaria'
-  | 'Dotación a Bordo Vehículo';
+  | 'Dotación a Bordo Vehículo'
+  | 'Otros / Varios';
 
 export interface SparePart {
   id: string;

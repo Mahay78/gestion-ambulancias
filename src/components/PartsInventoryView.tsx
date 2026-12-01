@@ -50,6 +50,18 @@ interface PartsInventoryViewProps {
   onReceiveSupplierOrder: (partId: string, quantityToAdd: number) => void;
 }
 
+const PART_CATEGORIES: PartCategory[] = [
+  'Piezas de Coche / Mecánica General',
+  'Filtros y Lubricantes',
+  'Frenos',
+  'Eléctrico y Prioritarios',
+  'Motor y Transmisión',
+  'Suspensión y Neumáticos',
+  'Carrocería y Célula Sanitaria',
+  'Dotación a Bordo Vehículo',
+  'Otros / Varios',
+];
+
 export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
   spareParts,
   ambulances,
@@ -75,13 +87,13 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
   const [newPart, setNewPart] = useState({
     sku: '',
     name: '',
-    category: 'Filtros y Lubricantes' as PartCategory,
-    compatibleModelsText: 'Mercedes-Benz Sprinter, Volkswagen Crafter',
-    stockQuantity: 10,
-    minStockAlert: 4,
-    warehouseLocation: 'Almacén Central - Estante A1',
-    supplier: 'Recambios ProFlota',
-    supplierContact: '954 200 111 / pedidos@proflota.es',
+    category: 'Piezas de Coche / Mecánica General' as PartCategory,
+    compatibleModelsText: '',
+    stockQuantity: 1,
+    minStockAlert: 1,
+    warehouseLocation: '',
+    supplier: '',
+    supplierContact: '',
     isVehicleOnboardStandard: false,
   });
 
@@ -180,21 +192,37 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
 
   const handleCreatePart = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPart.name.trim() || !newPart.sku.trim()) return;
+    if (!newPart.name.trim()) return;
+    const autoSku =
+      newPart.sku.trim().toUpperCase() ||
+      `REP-${Date.now().toString().slice(-5)}`;
     onAddSparePart({
-      sku: newPart.sku,
-      name: newPart.name,
+      sku: autoSku,
+      name: newPart.name.trim(),
       category: newPart.category,
       compatibleModels: newPart.compatibleModelsText
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean),
-      stockQuantity: newPart.stockQuantity,
-      minStockAlert: newPart.minStockAlert,
-      warehouseLocation: newPart.warehouseLocation,
-      supplier: newPart.supplier,
-      supplierContact: newPart.supplierContact,
+      stockQuantity: Math.max(0, Number(newPart.stockQuantity) || 0),
+      minStockAlert: Math.max(0, Number(newPart.minStockAlert) || 0),
+      warehouseLocation:
+        newPart.warehouseLocation.trim() || 'Almacén Central',
+      supplier: newPart.supplier.trim(),
+      supplierContact: newPart.supplierContact.trim(),
       isVehicleOnboardStandard: newPart.isVehicleOnboardStandard,
+    });
+    setNewPart({
+      sku: '',
+      name: '',
+      category: 'Piezas de Coche / Mecánica General',
+      compatibleModelsText: '',
+      stockQuantity: 1,
+      minStockAlert: 1,
+      warehouseLocation: '',
+      supplier: '',
+      supplierContact: '',
+      isVehicleOnboardStandard: false,
     });
     setShowAddModal(false);
   };
@@ -376,15 +404,7 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
               />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                'Todas',
-                'Filtros y Lubricantes',
-                'Frenos',
-                'Eléctrico y Prioritarios',
-                'Suspensión y Neumáticos',
-                'Dotación a Bordo Vehículo',
-                'Carrocería y Célula Sanitaria',
-              ].map((cat) => (
+              {['Todas', ...PART_CATEGORIES].map((cat) => (
                 <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
@@ -996,12 +1016,11 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">
-                    Código SKU *
+                    Código / Referencia (opcional)
                   </label>
                   <input
                     type="text"
-                    required
-                    placeholder="FRN-DSC-09"
+                    placeholder="Auto si vacío (ej. REP-123)"
                     value={newPart.sku}
                     onChange={(e) =>
                       setNewPart({ ...newPart, sku: e.target.value })
@@ -1023,22 +1042,11 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
                     }
                     className="w-full px-3 py-2 rounded-lg border border-slate-300"
                   >
-                    <option value="Filtros y Lubricantes">
-                      Filtros y Lubricantes
-                    </option>
-                    <option value="Frenos">Frenos</option>
-                    <option value="Eléctrico y Prioritarios">
-                      Eléctrico y Prioritarios
-                    </option>
-                    <option value="Suspensión y Neumáticos">
-                      Suspensión y Neumáticos
-                    </option>
-                    <option value="Dotación a Bordo Vehículo">
-                      Dotación a Bordo Vehículo
-                    </option>
-                    <option value="Carrocería y Célula Sanitaria">
-                      Carrocería y Célula Sanitaria
-                    </option>
+                    {PART_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1118,7 +1126,6 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  required
                   value={newPart.warehouseLocation}
                   onChange={(e) =>
                     setNewPart({
