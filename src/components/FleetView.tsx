@@ -40,6 +40,7 @@ import {
   QrCode,
   ChevronDown,
   ChevronRight,
+  Pencil,
 } from 'lucide-react';
 import { PlateScannerModal } from './PlateScannerModal';
 import { QrLabelsModal } from './QrLabelsModal';
@@ -56,6 +57,15 @@ interface FleetViewProps {
   workshops?: ExternalWorkshop[];
   initialSelectedAmbulanceId?: string;
   onAddAmbulance: (amb: Omit<Ambulance, 'id'>) => string | void;
+  onUpdateAmbulance?: (
+    id: string,
+    patch: Partial<
+      Pick<
+        Ambulance,
+        'code' | 'plate' | 'brand' | 'model' | 'year' | 'type' | 'baseLocation'
+      >
+    >
+  ) => void;
   onDeleteAmbulance: (id: string) => void;
   onUpdateStatus: (id: string, status: AmbulanceStatus) => void;
   onUpdateMileage: (id: string, newMileage: number) => void;
@@ -66,6 +76,10 @@ interface FleetViewProps {
     insuranceExpiry: string
   ) => void;
   onUpdateVehicleDocument?: (ambulanceId: string, doc: VehicleDocument) => void;
+  onLoadVehicleDocFile?: (
+    ambulanceId: string,
+    docType: VehicleDocument['type']
+  ) => Promise<string | null>;
   onUpdateBodyAndVisualState?: (
     ambulanceId: string,
     patch: Partial<Pick<Ambulance, 'bodyDamages' | 'tires' | 'batteries'>>
@@ -96,11 +110,13 @@ export const FleetView: React.FC<FleetViewProps> = ({
   workshops = [],
   initialSelectedAmbulanceId,
   onAddAmbulance,
+  onUpdateAmbulance,
   onDeleteAmbulance,
   onUpdateStatus,
   onUpdateMileage,
   onUpdateLegalDates,
   onUpdateVehicleDocument,
+  onLoadVehicleDocFile,
   onUpdateBodyAndVisualState,
   onRestockVehiclePart,
   onUpdateVehiclePartQty,
@@ -126,6 +142,25 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [addSuccessMsg, setAddSuccessMsg] = useState('');
   const [showPlateScanner, setShowPlateScanner] = useState(false);
   const [confirmDeleteAmb, setConfirmDeleteAmb] = useState<Ambulance | null>(null);
+  const [editingAmb, setEditingAmb] = useState<Ambulance | null>(null);
+  const [editForm, setEditForm] = useState<{
+    code: string;
+    plate: string;
+    brand: string;
+    model: string;
+    year: number;
+    type: Ambulance['type'];
+    baseLocation: string;
+  }>({
+    code: '',
+    plate: '',
+    brand: '',
+    model: '',
+    year: new Date().getFullYear(),
+    type: 'SVB (Soporte Vital Básico)',
+    baseLocation: '',
+  });
+  const [editError, setEditError] = useState('');
   const [mileageInput, setMileageInput] = useState<string>('');
   const [previewDocFile, setPreviewDocFile] = useState<{ title: string; url: string } | null>(
     null
@@ -152,6 +187,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
   );
   const [newOnboardReqQty, setNewOnboardReqQty] = useState<number>(1);
   const [newOnboardCurQty, setNewOnboardCurQty] = useState<number>(1);
+
+  const [copyOnboardFromId, setCopyOnboardFromId] = useState<string>('standard');
 
   // Formulario nueva ambulancia
   const [newAmb, setNewAmb] = useState({
@@ -199,22 +236,28 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     setAddError('');
-    if (!newAmb.code.trim()) {
-      setAddError('Introduce el código de la unidad (ej. AMB-22).');
-      return;
-    }
-    if (!newAmb.plate.trim()) {
-      setAddError('Introduce la matrícula del vehículo.');
-      return;
-    }
-    if (!newAmb.brand.trim() || !newAmb.model.trim()) {
-      setAddError('Introduce la marca y el modelo del vehículo.');
-      return;
-    }
-
     const cleanCode = newAmb.code.trim().toUpperCase();
     const cleanPlate = newAmb.plate.trim().toUpperCase();
     const normPlate = cleanPlate.replace(/[^A-Z0-9]/g, '');
+
+    if (!cleanCode) {
+      setAddError('Introduce el código de la unidad (ej. AMB-22).');
+      return;
+    }
+    if (normPlate.length < 4) {
+      setAddError('Introduce una matrícula válida (mínimo 4 caracteres alfanuméricos).');
+      return;
+    }
+    const yearNum = Number(newAmb.year);
+    if (Number.isNaN(yearNum) || yearNum < 1990 || yearNum > 2100) {
+      setAddError('El año debe estar entre 1990 y 2100.');
+      return;
+    }
+    const mileageNum = Number(newAmb.mileage);
+    if (Number.isNaN(mileageNum) || mileageNum < 0) {
+      setAddError('El kilometraje no puede ser negativo.');
+      return;
+    }
 
     if (ambulances.some((a) => a.code.trim().toUpperCase() === cleanCode)) {
       setAddError(`Ya existe una unidad con el código ${cleanCode}.`);
@@ -228,40 +271,54 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setAddError(`Ya existe una unidad con la matrícula ${cleanPlate}.`);
       return;
     }
+
+    const templateAmb =
+      copyOnboardFromId !== 'standard' && copyOnboardFromId !== 'empty'
+        ? ambulances.find((a) => a.id === copyOnboardFromId)
+        : undefined;
+    const initialOnboardParts =
+      copyOnboardFromId === 'empty'
+        ? []
+        : templateAmb
+        ? (templateAmb.onboardParts || []).map((p) => ({ ...p }))
+        : [
+            {
+              partId: 'part-10',
+              partName: 'Estuche Repuesto Fusibles + Relés + Lámparas H7/LED',
+              requiredQty: 2,
+              currentQty: 2,
+            },
+            {
+              partId: 'part-4',
+              partName: 'Garrafa AdBlue 10L ISO 22241',
+              requiredQty: 1,
+              currentQty: 1,
+            },
+            {
+              partId: 'part-3',
+              partName: 'Aceite Sintético 5W-30 Low SAPS (1L Retén)',
+              requiredQty: 1,
+              currentQty: 1,
+            },
+            {
+              partId: 'part-8',
+              partName: 'Módulo Estroboscópico LED Azul Prioritario 12/24V',
+              requiredQty: 1,
+              currentQty: 1,
+            },
+          ];
+
     const createdId = onAddAmbulance({
       ...newAmb,
       code: cleanCode,
       plate: cleanPlate,
-      year: Number(newAmb.year) || new Date().getFullYear(),
-      mileage: Math.max(0, Number(newAmb.mileage) || 0),
+      brand: newAmb.brand.trim() || 'Unidad',
+      model: newAmb.model.trim() || 'Ambulancia',
+      year: yearNum,
+      mileage: mileageNum,
       lastServiceDate: getLocalDateString(),
-      lastServiceMileage: Math.max(0, Number(newAmb.mileage) || 0),
-      onboardParts: [
-        {
-          partId: 'part-10',
-          partName: 'Estuche Repuesto Fusibles + Relés + Lámparas H7/LED',
-          requiredQty: 2,
-          currentQty: 2,
-        },
-        {
-          partId: 'part-4',
-          partName: 'Garrafa AdBlue 10L ISO 22241',
-          requiredQty: 1,
-          currentQty: 1,
-        },
-        {
-          partId: 'part-3',
-          partName: 'Aceite Sintético 5W-30 Low SAPS (1L Retén)',
-          requiredQty: 1,
-          currentQty: 1,
-        },
-        {
-          partId: 'part-8',
-          partName: 'Módulo Estroboscópico LED Azul Prioritario 12/24V',
-          requiredQty: 1,
-          currentQty: 1,
-        },
-      ],
+      lastServiceMileage: mileageNum,
+      onboardParts: initialOnboardParts,
     });
     setFilterStatus('Todas');
     if (typeof createdId === 'string' && createdId) {
@@ -614,6 +671,29 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       </select>
                     </div>
 
+                    {onUpdateAmbulance && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditError('');
+                          setEditForm({
+                            code: selectedAmb.code,
+                            plate: selectedAmb.plate,
+                            brand: selectedAmb.brand,
+                            model: selectedAmb.model,
+                            year: selectedAmb.year,
+                            type: selectedAmb.type,
+                            baseLocation: selectedAmb.baseLocation,
+                          });
+                          setEditingAmb(selectedAmb);
+                        }}
+                        className="px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center gap-1.5 transition"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteAmb(selectedAmb)}
@@ -841,10 +921,16 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         const file = e.target.files?.[0];
                         if (!file) return;
                         try {
-                          const compressed = await compressImageFile(file, 800, 0.65);
+                          const compressed = await compressImageFile(
+                            file,
+                            900,
+                            0.68,
+                            8 * 1024 * 1024
+                          );
                           updateDocField({
                             fileName: file.name,
                             fileDataUrl: compressed,
+                            hasStoredFile: true,
                           });
                         } catch (err) {
                           alert(
@@ -852,6 +938,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
                               ? err.message
                               : 'No se pudo adjuntar el archivo.'
                           );
+                        } finally {
+                          e.target.value = '';
                         }
                       };
 
@@ -888,15 +976,42 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5">
-                              {doc.fileDataUrl && (
+                              {(doc.fileDataUrl || doc.fileUrl || doc.hasStoredFile) && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setPreviewDocFile({
-                                      title: `${doc.type} — ${selectedAmb.code} (${selectedAmb.plate})`,
-                                      url: doc.fileDataUrl!,
-                                    })
-                                  }
+                                  onClick={async () => {
+                                    if (doc.fileDataUrl) {
+                                      setPreviewDocFile({
+                                        title: `${doc.type} — ${selectedAmb.code} (${selectedAmb.plate})`,
+                                        url: doc.fileDataUrl,
+                                      });
+                                      return;
+                                    }
+                                    if (doc.hasStoredFile && onLoadVehicleDocFile) {
+                                      const loaded = await onLoadVehicleDocFile(
+                                        selectedAmb.id,
+                                        doc.type
+                                      );
+                                      if (loaded) {
+                                        setPreviewDocFile({
+                                          title: `${doc.type} — ${selectedAmb.code} (${selectedAmb.plate})`,
+                                          url: loaded,
+                                        });
+                                        return;
+                                      }
+                                    }
+                                    if (doc.fileUrl) {
+                                      window.open(
+                                        doc.fileUrl,
+                                        '_blank',
+                                        'noopener,noreferrer'
+                                      );
+                                      return;
+                                    }
+                                    alert(
+                                      'El archivo se guardó en el dispositivo original y supera el límite para sincronizarse en Firestore (configura Google Drive para compartir PDFs grandes).'
+                                    );
+                                  }}
                                   className="px-2 py-1 rounded bg-blue-100 text-blue-800 font-bold text-[11px] flex items-center gap-1 hover:bg-blue-200"
                                 >
                                   <Eye className="w-3 h-3" />
@@ -1650,6 +1765,204 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </div>
       )}
 
+      {/* Modal Editar Ambulancia */}
+      {editingAmb && onUpdateAmbulance && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-lg font-bold text-slate-900 mb-4">
+              Editar Unidad {editingAmb.code} ({editingAmb.plate})
+            </h3>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setEditError('');
+                const cleanCode = editForm.code.trim().toUpperCase();
+                const cleanPlate = editForm.plate.trim().toUpperCase();
+                const normPlate = cleanPlate.replace(/[^A-Z0-9]/g, '');
+                if (!cleanCode || normPlate.length < 4) {
+                  setEditError('El código y una matrícula válida (mín. 4 caracteres) son obligatorios.');
+                  return;
+                }
+                if (
+                  ambulances.some(
+                    (a) =>
+                      a.id !== editingAmb.id &&
+                      a.code.trim().toUpperCase() === cleanCode
+                  )
+                ) {
+                  setEditError(`Ya existe otra unidad con el código ${cleanCode}.`);
+                  return;
+                }
+                if (
+                  ambulances.some(
+                    (a) =>
+                      a.id !== editingAmb.id &&
+                      a.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') ===
+                        normPlate
+                  )
+                ) {
+                  setEditError(`Ya existe otra unidad con la matrícula ${cleanPlate}.`);
+                  return;
+                }
+                onUpdateAmbulance(editingAmb.id, {
+                  code: cleanCode,
+                  plate: cleanPlate,
+                  brand: editForm.brand.trim() || 'Unidad',
+                  model: editForm.model.trim() || 'Ambulancia',
+                  year: Number(editForm.year) || new Date().getFullYear(),
+                  type: editForm.type,
+                  baseLocation: editForm.baseLocation.trim() || 'Sin base',
+                });
+                setEditingAmb(null);
+              }}
+              noValidate
+              className="space-y-4 text-xs"
+            >
+              {editError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                  ⚠️ {editError}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Código Unidad *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.code}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, code: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Matrícula *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.plate}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, plate: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Marca
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.brand}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, brand: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Modelo
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.model}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, model: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Año
+                  </label>
+                  <input
+                    type="number"
+                    min={1990}
+                    max={2100}
+                    value={editForm.year}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({
+                        ...prev,
+                        year: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Tipo Asistencial
+                  </label>
+                  <select
+                    value={editForm.type}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({
+                        ...prev,
+                        type: e.target.value as Ambulance['type'],
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="SVB (Soporte Vital Básico)">
+                      SVB (Soporte Vital Básico)
+                    </option>
+                    <option value="SVA (UVI Móvil)">SVA (UVI Móvil)</option>
+                    <option value="TNA (Transporte No Asistido)">
+                      TNA (Transporte No Asistido)
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Base / Zona
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.baseLocation}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({
+                        ...prev,
+                        baseLocation: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingAmb(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+                >
+                  Guardar Cambios
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal Confirmación Eliminar Ambulancia */}
       {confirmDeleteAmb && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
@@ -1804,6 +2117,46 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Vencimiento ITV
+                  </label>
+                  <input
+                    type="date"
+                    value={newAmb.itvExpiry}
+                    onChange={(e) => setNewAmb({ ...newAmb, itvExpiry: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Vencimiento Seguro
+                  </label>
+                  <input
+                    type="date"
+                    value={newAmb.insuranceExpiry}
+                    onChange={(e) =>
+                      setNewAmb({ ...newAmb, insuranceExpiry: e.target.value })
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Cert. Téc.-Sanitario
+                  </label>
+                  <input
+                    type="date"
+                    value={newAmb.sanitaryCertExpiry}
+                    onChange={(e) =>
+                      setNewAmb({ ...newAmb, sanitaryCertExpiry: e.target.value })
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">
@@ -1820,14 +2173,21 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">
-                    Vencimiento ITV
+                    Dotación a bordo inicial
                   </label>
-                  <input
-                    type="date"
-                    value={newAmb.itvExpiry}
-                    onChange={(e) => setNewAmb({ ...newAmb, itvExpiry: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                  />
+                  <select
+                    value={copyOnboardFromId}
+                    onChange={(e) => setCopyOnboardFromId(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="standard">Dotación estándar (4 básicos)</option>
+                    <option value="empty">Vacía (añadir después)</option>
+                    {ambulances.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        Copiar de {a.code} ({a.plate})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

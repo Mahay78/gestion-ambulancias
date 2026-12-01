@@ -89,6 +89,8 @@ import {
   markUnitReportImported,
   saveClosedReportToFirebase,
   subscribeClosedReports,
+  saveVehicleDocFileToFirebase,
+  fetchVehicleDocFileFromFirebase,
 } from './utils/firebaseSync';
 const UnitReportView = lazy(() =>
   import('./components/UnitReportView').then((m) => ({
@@ -117,6 +119,7 @@ import {
   getDriveSecretToken,
   saveDriveSecretToken,
   uploadDataUrlToUnitFolder,
+  uploadToGoogleDrive,
   openGoogleDriveFolder,
   appendClosedReportToGoogleSheet,
   fetchPendingUnitReportsFromDrive,
@@ -210,6 +213,35 @@ const hydrateAmbulancesWithFullFleet = (saved: Ambulance[]): Ambulance[] => {
     status: normalizeAmbulanceStatus(a.status),
     documents: ensureAmbulanceDocuments(a),
   }));
+};
+
+const mergePreservingLocalDocFiles = (
+  remoteAmbs: Ambulance[],
+  localAmbs: Ambulance[]
+): Ambulance[] => {
+  const localById = new Map(localAmbs.map((a) => [a.id, a]));
+  return remoteAmbs.map((rem) => {
+    const loc = localById.get(rem.id);
+    if (!loc || !rem.documents) return rem;
+    return {
+      ...rem,
+      documents: rem.documents.map((rd) => {
+        const ld = loc.documents?.find((d) => d.type === rd.type);
+        if (
+          !rd.fileDataUrl &&
+          ld?.fileDataUrl &&
+          (!rd.fileName || rd.fileName === ld.fileName)
+        ) {
+          return {
+            ...rd,
+            fileDataUrl: ld.fileDataUrl,
+            fileUrl: rd.fileUrl || ld.fileUrl,
+          };
+        }
+        return rd;
+      }),
+    };
+  });
 };
 
 const hydrateWorkOrders = (saved: WorkOrder[]): WorkOrder[] => {
@@ -342,6 +374,9 @@ export function App() {
   const isApplyingRemoteRef = useRef<boolean>(false);
   const isIdbHydratedRef = useRef<boolean>(false);
   const hasHydratedRef = useRef<boolean>(false);
+  const ambulancesRef = useRef<Ambulance[]>([]);
+  const checklistsRef = useRef<FleetChecklist[]>([]);
+  const alarmSoundEnabledRef = useRef<boolean>(alarmSoundEnabled);
   const [loginPinInput, setLoginPinInput] = useState<string>('');
   const [driveSecretToken, setDriveSecretToken] = useState<string>(() =>
     getDriveSecretToken()
@@ -515,7 +550,10 @@ export function App() {
           isApplyingRemoteRef.current = true;
           if (partial.ambulances) {
             setAmbulances(
-              hydrateAmbulancesWithFullFleet(partial.ambulances as Ambulance[])
+              mergePreservingLocalDocFiles(
+                hydrateAmbulancesWithFullFleet(partial.ambulances as Ambulance[]),
+                ambulancesRef.current
+              )
             );
           }
           if (partial.workshops) {
@@ -575,6 +613,73 @@ export function App() {
       reports: UnitBreakdownReport[],
       fromDrive = false
     ) => {
+      const existingIds = new Set(checklistsRef.current.map((c) => c.id));
+      const incoming: FleetChecklist[] = [];
+      const alreadyImportedIds: string[] = [];
+      const mileageUpdates = new Map<string, number>();
+      const newlyCreatedAmbs: Ambulance[] = [];
+
+      const findOrCreateAmbulanceForReport = (
+        rep: UnitBreakdownReport
+      ): Ambulance => {
+        const pool = [...ambulancesRef.current, ...newlyCreatedAmbs];
+        const normRepPlate = rep.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        const normRepCode = (rep.ambulanceCode || '')
+          .replace(/[^a-zA-Z0-9]/g, '')
+          .toUpperCase();
+
+        const found =
+          pool.find((a) => a.id === rep.ambulanceId) ||
+          pool.find(
+            (a) =>
+              a.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() ===
+              normRepPlate
+          ) ||
+          (normRepCode
+            ? pool.find(
+                (a) =>
+                  a.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() ===
+                  normRepCode
+              )
+            : undefined);
+
+        if (found) return found;
+
+        const cleanPlate = rep.plate.trim().toUpperCase() || 'SIN-MATRÍCULA';
+        const todayStr = getLocalDateString();
+        const nextYearStr = addMonthsLocal(todayStr, 12);
+        const autoBase: Ambulance = {
+          id: `amb-auto-${normRepPlate || Date.now()}`,
+          code: rep.ambulanceCode?.trim().toUpperCase() || cleanPlate,
+          plate: cleanPlate,
+          brand: 'Unidad',
+          model: 'Alta automática desde parte',
+          year: new Date().getFullYear(),
+          vin: '',
+          fuelType: 'Diésel',
+          notes: 'Alta automática desde parte rápido.',
+          type: 'SVB (Soporte Vital Básico)',
+          baseLocation: 'Pendiente de asignar',
+          status:
+            rep.urgency === 'Inmovilización Inmediata'
+              ? 'Fuera de servicio'
+              : 'Disponible',
+          mileage: rep.mileage || 0,
+          lastServiceMileage: rep.mileage || 0,
+          lastServiceDate: todayStr,
+          itvExpiry: nextYearStr,
+          sanitaryCertExpiry: nextYearStr,
+          insuranceExpiry: nextYearStr,
+          onboardParts: [],
+        };
+        const autoAmb: Ambulance = {
+          ...autoBase,
+          documents: ensureAmbulanceDocuments(autoBase),
+        };
+        newlyCreatedAmbs.push(autoAmb);
+        return autoAmb;
+      };
+
       const freshReports = reports.filter(
         (r) => !seenUnitReportIdsRef.current.has(r.id)
       );
@@ -584,94 +689,153 @@ export function App() {
         const isUrgent =
           first.urgency === 'Inmovilización Inmediata' ||
           first.urgency === 'Prioritaria';
-        if (alarmSoundEnabled) {
+        if (alarmSoundEnabledRef.current) {
           playIncomingUnitAlarm(isUrgent);
         }
         vibrateMobileAlarm(isUrgent);
-        const matchedForAlert =
-          ambulances.find((a) => a.id === first.ambulanceId) ||
-          ambulances.find(
-            (a) =>
-              a.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() ===
-              first.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
-          );
+        const matchedForAlert = findOrCreateAmbulanceForReport(first);
         setIncomingUnitAlert({
           plate: first.plate,
-          code: matchedForAlert?.code || first.ambulanceCode || 'Unidad',
+          code: matchedForAlert.code,
           urgency: first.urgency,
           description: first.description,
           reporterName: first.reporterName,
-          ambulanceId: matchedForAlert?.id,
+          ambulanceId: matchedForAlert.id,
           count: freshReports.length,
         });
         void showLocalNotification(
-          `🚨 Nuevo parte de ${matchedForAlert?.code || first.plate} (${first.urgency})`,
+          `🚨 Nuevo parte de ${matchedForAlert.code} (${first.urgency})`,
           `${first.reporterName}: ${first.description}`,
           `unit-report-${first.id}`
         );
       }
-      setChecklists((prev) => {
-        const existingIds = new Set(prev.map((c) => c.id));
-        const incoming: FleetChecklist[] = [];
-        for (const rep of reports) {
-          if (existingIds.has(rep.id)) {
-            if (fromDrive) void markUnitReportImportedInDrive(rep.id);
-            else markUnitReportImported(rep.id, pid, key);
-            continue;
-          }
-          const matchedAmb =
-            ambulances.find((a) => a.id === rep.ambulanceId) ||
-            ambulances.find(
-              (a) =>
-                a.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() ===
-                rep.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
-            );
 
-          const isDotacion = rep.reportType === 'dotacion';
-          incoming.push({
-            id: rep.id,
-            ambulanceId: matchedAmb?.id || ambulances[0]?.id || 'amb-1',
-            date: rep.date || getLocalDateString(),
-            inspectorName: `${rep.reporterName} (Unidad ${rep.plate})`,
-            mileageAtInspection: rep.mileage || matchedAmb?.mileage || 0,
-            overallUrgency: rep.urgency,
-            items: [
-              {
-                id: `unit-item-${rep.id}`,
-                section: isDotacion
-                  ? 'Célula Sanitaria y Camilla'
-                  : 'Motor y Niveles',
-                label: isDotacion
-                  ? `Problema de dotación reportado (${rep.plate})`
-                  : `Avería reportada desde unidad (${rep.plate})`,
-                status: 'Avería',
-                comment: rep.description,
-              },
-            ],
-            missingParts: isDotacion
-              ? [
-                  {
-                    partId: `unit-dot-${rep.id}`,
-                    partName: rep.description,
-                    missingQty: 1,
-                    actionRequired: 'Reponer en vehículo',
-                  },
-                ]
-              : [],
-            generalObservations: isDotacion
-              ? `[DOTACIÓN UNIDAD • ${rep.plate}] ${rep.description}`
-              : `[PARTE UNIDAD • ${rep.plate}] ${rep.description}`,
-            workshopStatus: 'Pendiente de Asignar Taller',
-            photos: rep.photos || [],
-          });
-          if (fromDrive) void markUnitReportImportedInDrive(rep.id);
-          else markUnitReportImported(rep.id, pid, key);
+      for (const rep of reports) {
+        if (existingIds.has(rep.id)) {
+          alreadyImportedIds.push(rep.id);
+          continue;
         }
-        if (incoming.length === 0) return prev;
-        setFirebaseStatusMsg(
-          `🚨 Recibido(s) ${incoming.length} parte(s) de avería desde unidad.`
+        const matchedAmb = findOrCreateAmbulanceForReport(rep);
+
+        if (rep.mileage > matchedAmb.mileage) {
+          const prevMax = mileageUpdates.get(matchedAmb.id) || matchedAmb.mileage;
+          if (rep.mileage > prevMax) {
+            mileageUpdates.set(matchedAmb.id, rep.mileage);
+          }
+        }
+
+        const isDotacion = rep.reportType === 'dotacion';
+        incoming.push({
+          id: rep.id,
+          ambulanceId: matchedAmb.id,
+          date: rep.date || getLocalDateString(),
+          inspectorName: `${rep.reporterName} (Unidad ${rep.plate})`,
+          mileageAtInspection: rep.mileage || matchedAmb.mileage || 0,
+          overallUrgency: rep.urgency,
+          items: [
+            {
+              id: `unit-item-${rep.id}`,
+              section: isDotacion
+                ? 'Célula Sanitaria y Camilla'
+                : 'Motor y Niveles',
+              label: isDotacion
+                ? `Problema de dotación reportado (${rep.plate})`
+                : `Avería reportada desde unidad (${rep.plate})`,
+              status: 'Avería',
+              comment: rep.description,
+            },
+          ],
+          missingParts: isDotacion
+            ? [
+                {
+                  partId: `unit-dot-${rep.id}`,
+                  partName: rep.description,
+                  missingQty: 1,
+                  actionRequired: 'Reponer en vehículo',
+                },
+              ]
+            : [],
+          generalObservations: isDotacion
+            ? `[DOTACIÓN UNIDAD • ${rep.plate}] ${rep.description}`
+            : `[PARTE UNIDAD • ${rep.plate}] ${rep.description}`,
+          workshopStatus: 'Pendiente de Asignar Taller',
+          photos: rep.photos || [],
+        });
+      }
+
+      if (newlyCreatedAmbs.length > 0) {
+        const updatedAmbs = [...ambulancesRef.current, ...newlyCreatedAmbs];
+        ambulancesRef.current = updatedAmbs;
+        setAmbulances(updatedAmbs);
+      }
+
+      for (const id of alreadyImportedIds) {
+        if (fromDrive) void markUnitReportImportedInDrive(id);
+        else void markUnitReportImported(id, pid, key);
+      }
+
+      if (incoming.length === 0) return;
+
+      const nextChecklists = [
+        ...incoming,
+        ...checklistsRef.current.filter(
+          (c) => !incoming.some((inc) => inc.id === c.id)
+        ),
+      ];
+      checklistsRef.current = nextChecklists;
+      setChecklists(nextChecklists);
+
+      if (mileageUpdates.size > 0) {
+        setAmbulances((prev) =>
+          prev.map((a) => {
+            const nextKm = mileageUpdates.get(a.id);
+            return nextKm && nextKm > a.mileage ? { ...a, mileage: nextKm } : a;
+          })
         );
-        return [...incoming, ...prev];
+      }
+
+      setAuditLogs((prev) => [
+        ...incoming.map((inc) => ({
+          id: `audit-${Date.now()}-${inc.id}`,
+          timestamp: new Date().toISOString(),
+          role: currentRole,
+          action: 'Parte rápido recibido',
+          target: inc.inspectorName,
+          details: inc.generalObservations,
+        })),
+        ...prev,
+      ].slice(0, 200));
+
+      setFirebaseStatusMsg(
+        `🚨 Recibido(s) ${incoming.length} parte(s) de avería desde unidad.`
+      );
+
+      // Persistir checklists (y nuevas unidades si las hubiera) en Firebase antes de marcar el parte rápido como importado
+      const keysToSyncNow: FleetCollectionKey[] =
+        newlyCreatedAmbs.length > 0
+          ? ['ambulances', 'checklists']
+          : ['checklists'];
+      void pushFleetStateToFirebase(
+        {
+          updatedAt: new Date().toISOString(),
+          updatedByRole: currentRole,
+          ambulances: ambulancesRef.current,
+          workshops,
+          preventiveSchedules,
+          checklists: nextChecklists,
+          workOrders,
+          spareParts,
+          stockMovements,
+          auditLogs,
+        },
+        pid,
+        key,
+        keysToSyncNow
+      ).finally(() => {
+        for (const inc of incoming) {
+          if (fromDrive) void markUnitReportImportedInDrive(inc.id);
+          else void markUnitReportImported(inc.id, pid, key);
+        }
       });
     };
 
@@ -744,6 +908,19 @@ export function App() {
     );
   }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline, ambulances]);
 
+  // Mantener refs sincronizadas para closures de suscripciones en tiempo real
+  useEffect(() => {
+    ambulancesRef.current = ambulances;
+  }, [ambulances]);
+
+  useEffect(() => {
+    checklistsRef.current = checklists;
+  }, [checklists]);
+
+  useEffect(() => {
+    alarmSoundEnabledRef.current = alarmSoundEnabled;
+  }, [alarmSoundEnabled]);
+
   // Auto-push con debounce a Firebase solo para colecciones modificadas
   useEffect(() => {
     if (!prevSyncSnapshotRef.current) {
@@ -755,13 +932,8 @@ export function App() {
         workOrders,
         spareParts,
         stockMovements,
+        auditLogs,
       };
-    }
-
-    if (!isAuthenticated || !cloudConfig.enabled || !isOnline) return;
-    if (!hasHydratedRef.current) {
-      hasHydratedRef.current = true;
-      return;
     }
 
     const prevSnap = prevSyncSnapshotRef.current;
@@ -775,6 +947,35 @@ export function App() {
         workOrders,
         spareParts,
         stockMovements,
+        auditLogs,
+      };
+      return;
+    }
+
+    if (!isAuthenticated || !cloudConfig.enabled || !isOnline) {
+      prevSyncSnapshotRef.current = {
+        ambulances,
+        workshops,
+        preventiveSchedules,
+        checklists,
+        workOrders,
+        spareParts,
+        stockMovements,
+        auditLogs,
+      };
+      return;
+    }
+    if (!hasHydratedRef.current) {
+      hasHydratedRef.current = true;
+      prevSyncSnapshotRef.current = {
+        ambulances,
+        workshops,
+        preventiveSchedules,
+        checklists,
+        workOrders,
+        spareParts,
+        stockMovements,
+        auditLogs,
       };
       return;
     }
@@ -828,6 +1029,12 @@ export function App() {
       ).then((res) => {
         if (res.ok) {
           setRealtimeLive(true);
+        } else {
+          keysToPush.forEach((k) => dirtyKeysRef.current.add(k));
+          setRealtimeLive(false);
+          setFirebaseStatusMsg(
+            `⚠️ Error al sincronizar: ${res.error || 'reintentando en el próximo cambio'}`
+          );
         }
       });
     }, 2000);
@@ -844,6 +1051,7 @@ export function App() {
     workOrders,
     spareParts,
     stockMovements,
+    auditLogs,
   ]);
 
   // Persistencia automática, control de cuota y snapshot de backup automático (solo tras hidratar IndexedDB)
@@ -1015,6 +1223,28 @@ export function App() {
     setWorkOrders((prev) => prev.filter((w) => w.ambulanceId !== id));
   };
 
+  const handleUpdateAmbulance = (
+    id: string,
+    patch: Partial<
+      Pick<
+        Ambulance,
+        'code' | 'plate' | 'brand' | 'model' | 'year' | 'type' | 'baseLocation'
+      >
+    >
+  ) => {
+    const target = ambulances.find((a) => a.id === id);
+    setAmbulances((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, ...patch } : a))
+    );
+    if (target) {
+      logAudit(
+        'Edición de unidad',
+        `${patch.code || target.code} (${patch.plate || target.plate})`,
+        `${patch.brand || target.brand} ${patch.model || target.model}`
+      );
+    }
+  };
+
   const handleUpdateAmbulanceStatus = (id: string, status: AmbulanceStatus) => {
     const target = ambulances.find((a) => a.id === id);
     if (target && target.status !== status) {
@@ -1064,24 +1294,17 @@ export function App() {
   ) => {
     const targetAmb = ambulances.find((a) => a.id === ambulanceId);
     const prevDoc = targetAmb?.documents?.find((d) => d.type === updatedDoc.type);
-    if (
-      updatedDoc.fileDataUrl &&
-      targetAmb &&
-      prevDoc?.fileDataUrl !== updatedDoc.fileDataUrl
-    ) {
-      uploadDataUrlToUnitFolder(
-        `${targetAmb.code} (${targetAmb.plate})`,
-        `${updatedDoc.type}_${updatedDoc.fileName || 'documento'}`,
-        updatedDoc.fileDataUrl
-      );
-    }
+    const docWithFlag: VehicleDocument = {
+      ...updatedDoc,
+      hasStoredFile: Boolean(updatedDoc.fileDataUrl || updatedDoc.hasStoredFile),
+    };
 
     setAmbulances((prev) =>
       prev.map((a) => {
         if (a.id !== ambulanceId) return a;
         const currentDocs = ensureAmbulanceDocuments(a);
         const nextDocs = currentDocs.map((d) =>
-          d.type === updatedDoc.type ? updatedDoc : d
+          d.type === updatedDoc.type ? docWithFlag : d
         );
         return {
           ...a,
@@ -1099,6 +1322,92 @@ export function App() {
         };
       })
     );
+
+    if (
+      updatedDoc.fileDataUrl &&
+      targetAmb &&
+      prevDoc?.fileDataUrl !== updatedDoc.fileDataUrl
+    ) {
+      const pid =
+        cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+      const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+
+      if (cloudConfig.enabled && isOnline) {
+        void saveVehicleDocFileToFirebase(
+          ambulanceId,
+          updatedDoc.type,
+          updatedDoc.fileName || 'documento',
+          updatedDoc.fileDataUrl,
+          pid,
+          key
+        );
+      }
+
+      if (isOnline) {
+        const mimeMatch = updatedDoc.fileDataUrl.match(/^data:([^;]+);base64,/);
+        const mimeType = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+        void uploadToGoogleDrive({
+          fileName: `${updatedDoc.type}_${updatedDoc.fileName || 'documento'}`,
+          mimeType,
+          base64Content: updatedDoc.fileDataUrl,
+          subfolder: `${targetAmb.code} (${targetAmb.plate})`,
+        }).then((driveRes) => {
+          if (driveRes.ok && driveRes.fileUrl) {
+            setAmbulances((prev) =>
+              prev.map((a) => {
+                if (a.id !== ambulanceId) return a;
+                const currentDocs = ensureAmbulanceDocuments(a);
+                return {
+                  ...a,
+                  documents: currentDocs.map((d) =>
+                    d.type === updatedDoc.type
+                      ? { ...d, fileUrl: driveRes.fileUrl }
+                      : d
+                  ),
+                };
+              })
+            );
+          }
+        });
+      }
+    }
+  };
+
+  const handleLoadVehicleDocFile = async (
+    ambulanceId: string,
+    docType: VehicleDocument['type']
+  ): Promise<string | null> => {
+    const localAmb = ambulancesRef.current.find((a) => a.id === ambulanceId);
+    const localDoc = localAmb?.documents?.find((d) => d.type === docType);
+    if (localDoc?.fileDataUrl) return localDoc.fileDataUrl;
+    if (!cloudConfig.enabled || !isOnline) return null;
+
+    const pid =
+      cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+    const fetched = await fetchVehicleDocFileFromFirebase(
+      ambulanceId,
+      docType,
+      pid,
+      key
+    );
+    if (fetched) {
+      setAmbulances((prev) =>
+        prev.map((a) => {
+          if (a.id !== ambulanceId) return a;
+          const currentDocs = ensureAmbulanceDocuments(a);
+          return {
+            ...a,
+            documents: currentDocs.map((d) =>
+              d.type === docType
+                ? { ...d, fileDataUrl: fetched, hasStoredFile: true }
+                : d
+            ),
+          };
+        })
+      );
+    }
+    return fetched;
   };
 
   const handleUpdateVehiclePartQty = (
@@ -1271,12 +1580,16 @@ export function App() {
     ambulanceId: string,
     workshopId: string,
     selectedTodos: PizarraTodoItem[],
-    priority: WorkOrder['priority']
+    priority: WorkOrder['priority'],
+    initialStatus: 'Asignada' | 'En taller' = 'Asignada'
   ) => {
     if (selectedTodos.length === 0) return;
     const amb = ambulances.find((a) => a.id === ambulanceId);
     const today = getLocalDateString();
     const firstChecklistId = selectedTodos[0].checklistId;
+    const firstChecklist = firstChecklistId
+      ? checklists.find((c) => c.id === firstChecklistId)
+      : undefined;
     const sourcePhotos = checklists
       .filter((c) => selectedTodos.some((t) => t.checklistId === c.id))
       .flatMap((c) => c.photos || []);
@@ -1289,7 +1602,7 @@ export function App() {
       workshopId: workshopId || workshops[0]?.id || 'ws-1',
       type: 'Incidencia / Checklist',
       priority,
-      status: 'Asignada',
+      status: initialStatus,
       title:
         titles.length === 1
           ? titles[0]
@@ -1297,7 +1610,7 @@ export function App() {
       description: selectedTodos
         .map((t, i) => `${i + 1}. ${t.title}${t.detail ? ` (${t.detail})` : ''}`)
         .join('\n'),
-      reportedBy: `${currentRole} de Flota (Pizarra)`,
+      reportedBy: firstChecklist?.inspectorName || `${currentRole} de Flota (Pizarra)`,
       createdAt: today,
       entryDate: today,
       mileageAtEntry: amb?.mileage || 0,
@@ -1309,6 +1622,33 @@ export function App() {
     };
 
     setWorkOrders((prev) => [newWo, ...prev]);
+    if (initialStatus === 'En taller') {
+      handleUpdateAmbulanceStatus(ambulanceId, 'En taller');
+    }
+    logAudit(
+      'Orden desde Pizarra',
+      `${newWo.code}${amb ? ` • ${amb.code}` : ''}`,
+      newWo.title
+    );
+
+    const manualTaskIds = selectedTodos
+      .filter((t) => t.id.startsWith('manual-'))
+      .map((t) => t.id.slice('manual-'.length));
+    if (manualTaskIds.length > 0) {
+      const manualSet = new Set(manualTaskIds);
+      setAmbulances((prev) =>
+        prev.map((a) =>
+          a.id === ambulanceId
+            ? {
+                ...a,
+                boardTasks: (a.boardTasks || []).map((bt) =>
+                  manualSet.has(bt.id) ? { ...bt, done: true } : bt
+                ),
+              }
+            : a
+        )
+      );
+    }
 
     setChecklists((prev) =>
       prev.map((chk) => {
@@ -1615,6 +1955,11 @@ export function App() {
             }
           : c
       )
+    );
+    logAudit(
+      'Cierre de parte',
+      `${chk.inspectorName}`,
+      resolution.trim() || 'Resuelto y cerrado.'
     );
 
     if (markAmbulanceAvailable) {
@@ -2194,7 +2539,10 @@ export function App() {
       isApplyingRemoteRef.current = true;
       if (Array.isArray(d.ambulances) && d.ambulances.length > 0)
         setAmbulances(
-          hydrateAmbulancesWithFullFleet(d.ambulances as Ambulance[])
+          mergePreservingLocalDocFiles(
+            hydrateAmbulancesWithFullFleet(d.ambulances as Ambulance[]),
+            ambulancesRef.current
+          )
         );
       if (Array.isArray(d.workshops) && d.workshops.length > 0)
         setWorkshops(d.workshops as ExternalWorkshop[]);
@@ -2276,19 +2624,10 @@ export function App() {
     },
     {
       id: 'fleet',
-      label: 'Flota (21) y Documentos',
+      label: `Flota (${ambulances.length}) y Documentos`,
       shortLabel: 'Flota',
       icon: <Truck className="w-4 h-4" />,
       badge: ambulances.length,
-    },
-    {
-      id: 'checklist',
-      label: 'Incidencias y Checklists',
-      shortLabel: 'Incidencias',
-      icon: <ClipboardCheck className="w-4 h-4" />,
-      badge: checklists.filter(
-        (c) => c.workshopStatus === 'Pendiente de Asignar Taller'
-      ).length,
     },
     {
       id: 'workorders',
@@ -2643,7 +2982,7 @@ export function App() {
               Ambu-<span className="text-rose-400">lzflota</span>
             </h1>
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">
-              21 Ambulancias • Flota
+              {ambulances.length} Ambulancias • Flota
             </p>
           </div>
         </div>
@@ -3306,6 +3645,7 @@ export function App() {
             checklists={checklists}
             preventiveSchedules={preventiveSchedules}
             workshops={workshops}
+            initialSelectedAmbulanceId={qrSelectedAmbId}
             onNavigateToUnitTab={(tab, ambId) => {
               setQrSelectedAmbId(ambId);
               if (
@@ -3322,6 +3662,11 @@ export function App() {
             onSendSelectedBreakdownsToWorkOrder={
               handleSendSelectedBreakdownsToWorkOrder
             }
+            onCloseChecklistReport={handleCloseChecklistReport}
+            onCloseWorkOrder={(woId) =>
+              handleUpdateWorkOrderStatus(woId, 'Cerrada')
+            }
+            closedReports={closedReports}
           />
         )}
 
@@ -3336,11 +3681,13 @@ export function App() {
             workshops={workshops}
             initialSelectedAmbulanceId={qrSelectedAmbId}
             onAddAmbulance={handleAddAmbulance}
+            onUpdateAmbulance={handleUpdateAmbulance}
             onDeleteAmbulance={handleDeleteAmbulance}
             onUpdateStatus={handleUpdateAmbulanceStatus}
             onUpdateMileage={handleUpdateMileage}
             onUpdateLegalDates={handleUpdateLegalDates}
             onUpdateVehicleDocument={handleUpdateVehicleDocument}
+            onLoadVehicleDocFile={handleLoadVehicleDocFile}
             onUpdateBodyAndVisualState={handleUpdateBodyAndVisualState}
             onRestockVehiclePart={handleRestockVehiclePart}
             onUpdateVehiclePartQty={handleUpdateVehiclePartQty}

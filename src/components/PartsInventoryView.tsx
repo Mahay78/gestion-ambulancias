@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   Ambulance,
   PartCategory,
@@ -23,7 +23,11 @@ import {
   Mail,
   Tag,
 } from 'lucide-react';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
+const BarcodeScannerModal = lazy(() =>
+  import('./BarcodeScannerModal').then((m) => ({
+    default: m.BarcodeScannerModal,
+  }))
+);
 import { WarehouseQrLabelsModal } from './WarehouseQrLabelsModal';
 import { sendEmailViaLinkedGmail } from '../utils/driveSync';
 import { getSavedBossEmail } from '../utils/storage';
@@ -1180,28 +1184,30 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
         </div>
       )}
       {showBarcodeScanner && (
-        <BarcodeScannerModal
-          onDetected={(code) => {
-            setShowBarcodeScanner(false);
-            const normalized = code.trim().toLowerCase();
-            const match = spareParts.find(
-              (p) =>
-                p.sku.toLowerCase() === normalized ||
-                p.id.toLowerCase() === normalized
-            );
-            setSearchQuery(code.trim());
-            setSubTab('warehouse');
-            if (match) {
-              setNewMovForm((prev) => ({
-                ...prev,
-                partId: match.id,
-                type: 'Salida a reparación',
-              }));
-              setShowMovementModal(true);
-            }
-          }}
-          onClose={() => setShowBarcodeScanner(false)}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            onDetected={(code) => {
+              setShowBarcodeScanner(false);
+              const normalized = code.trim().toLowerCase();
+              const match = spareParts.find(
+                (p) =>
+                  p.sku.toLowerCase() === normalized ||
+                  p.id.toLowerCase() === normalized
+              );
+              setSearchQuery(code.trim());
+              setSubTab('warehouse');
+              if (match) {
+                setNewMovForm((prev) => ({
+                  ...prev,
+                  partId: match.id,
+                  type: 'Salida a reparación',
+                }));
+                setShowMovementModal(true);
+              }
+            }}
+            onClose={() => setShowBarcodeScanner(false)}
+          />
+        </Suspense>
       )}
       {orderNotice && (
         <div className="fixed bottom-5 right-5 z-50 bg-emerald-700 text-white text-xs font-bold px-4 py-3 rounded-xl shadow-lg">

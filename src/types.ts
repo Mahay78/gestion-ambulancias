@@ -17,6 +17,8 @@ export interface VehicleDocument {
   expiryDate: string; // YYYY-MM-DD
   fileName?: string;
   fileDataUrl?: string;
+  fileUrl?: string;
+  hasStoredFile?: boolean;
   notes?: string;
 }
 

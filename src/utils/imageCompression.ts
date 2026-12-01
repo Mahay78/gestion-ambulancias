@@ -5,20 +5,21 @@
 export const compressImageFile = (
   file: File,
   maxDim = 640,
-  quality = 0.62
+  quality = 0.62,
+  maxPdfBytes = 250 * 1024
 ): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (ev) => {
       const resultStr = ev.target?.result as string;
       if (!file.type.startsWith('image/')) {
-        // Si es un PDF pequeño (< 250KB) lo permitimos, si no guardamos solo referencia
-        if (file.size <= 250 * 1024) {
+        if (file.size <= maxPdfBytes) {
           resolve(resultStr);
         } else {
+          const maxMb = (maxPdfBytes / (1024 * 1024)).toFixed(1);
           reject(
             new Error(
-              'El archivo PDF supera 250 KB. Para adjuntar documentos en modo offline usa una foto o captura que se comprimirá automáticamente.'
+              `El archivo supera ${maxPdfBytes >= 1024 * 1024 ? `${maxMb} MB` : `${Math.round(maxPdfBytes / 1024)} KB`}.`
             )
           );
         }

@@ -68,18 +68,22 @@ export const UnitReportView: React.FC<UnitReportViewProps> = ({
 
   useEffect(() => {
     const key = selectedPlateEntry?.plate || plateInput;
-    if (!key || normalizePlate(key).length < 4) {
+    const normLen = normalizePlate(key).length;
+    if (!key || (!selectedPlateEntry && normLen < 5)) {
       setLastReport(null);
       return;
     }
     let cancelled = false;
-    fetchLastUnitReportByPlate(key, projectId, apiKey).then((res) => {
-      if (!cancelled) setLastReport(res);
-    });
+    const timer = window.setTimeout(() => {
+      fetchLastUnitReportByPlate(key, projectId, apiKey).then((res) => {
+        if (!cancelled) setLastReport(res);
+      });
+    }, 500);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [selectedPlateEntry?.plate, plateInput, projectId, apiKey]);
+  }, [selectedPlateEntry, plateInput, projectId, apiKey]);
 
   useEffect(() => {
     fetchPublicPlates(projectId, apiKey).then((remotePlates) => {

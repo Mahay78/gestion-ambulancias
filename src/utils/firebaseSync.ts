@@ -16,6 +16,7 @@ import {
   getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
   onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -176,6 +177,25 @@ export const onFirebaseAuthChanged = (
   return onAuthStateChanged(auth, cb);
 };
 
+const stripInlineVehicleDocs = (items: unknown[]): unknown[] =>
+  items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const amb = item as Record<string, unknown>;
+    if (!Array.isArray(amb.documents)) return item;
+    return {
+      ...amb,
+      documents: amb.documents.map((d) => {
+        if (!d || typeof d !== 'object') return d;
+        const docObj = d as Record<string, unknown>;
+        const { fileDataUrl, ...rest } = docObj;
+        return {
+          ...rest,
+          hasStoredFile: Boolean(fileDataUrl || docObj.hasStoredFile),
+        };
+      }),
+    };
+  });
+
 /**
  * Sube el estado dividido en documentos independientes dentro de `ambufleet_sync`
  * para evitar el límite de 1 MB de un único documento y permitir sincronización granular.
@@ -194,14 +214,17 @@ export const pushFleetStateToFirebase = async (
       onlyKeys && onlyKeys.length > 0 ? onlyKeys : [...FLEET_COLLECTION_KEYS];
 
     await Promise.all(
-      keysToPush.map((key) =>
-        setDoc(doc(db, 'ambufleet_sync', key), {
-          items: payload[key],
+      keysToPush.map((key) => {
+        const rawItems = payload[key] || [];
+        const items =
+          key === 'ambulances' ? stripInlineVehicleDocs(rawItems) : rawItems;
+        return setDoc(doc(db, 'ambufleet_sync', key), {
+          items,
           updatedAt: payload.updatedAt,
           updatedByRole: payload.updatedByRole,
           clientId: LOCAL_CLIENT_ID,
-        })
-      )
+        });
+      })
     );
 
     await setDoc(doc(db, 'ambufleet_sync', 'meta'), {
@@ -444,10 +467,21 @@ const submitUnitReportViaRest = async (
     reportId
   )}?key=${encodeURIComponent(apiKey)}`;
 
+  const { auth } = getFirebaseServices(projectId, apiKey);
+  const idToken = auth.currentUser
+    ? await auth.currentUser.getIdToken().catch(() => '')
+    : '';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+
   const res = await withTimeout(
     fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ fields }),
     }),
     10000,
@@ -574,25 +608,94 @@ export const fetchLastUnitReportByPlate = async (
   projectId = DEFAULT_FIREBASE_CONFIG.projectId,
   apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
 ): Promise<UnitBreakdownReport | null> => {
-  const clean = plateOrCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const rawUpper = plateOrCode.trim().toUpperCase();
+  const clean = rawUpper.replace(/[^A-Z0-9]/g, '');
   if (!clean) return null;
   try {
     const { db } = getFirebaseServices(projectId, apiKey);
-    const snap = await getDocs(collection(db, 'ambufleet_unit_reports'));
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    const colRef = collection(db, 'ambufleet_unit_reports');
     const matches: UnitBreakdownReport[] = [];
-    snap.forEach((d) => {
-      const data = d.data() as UnitBreakdownReport;
-      const p = (data.plate || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const c = (data.ambulanceCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (p === clean || c === clean) {
+
+    const collectFromQuery = async (field: 'plate' | 'ambulanceCode', value: string) => {
+      const snap = await getDocs(query(colRef, where(field, '==', value), limit(10)));
+      snap.forEach((d) => {
+        const data = d.data() as UnitBreakdownReport;
         matches.push({ ...data, id: d.id });
-      }
-    });
+      });
+    };
+
+    await collectFromQuery('plate', rawUpper);
+    if (matches.length === 0 && clean !== rawUpper) {
+      await collectFromQuery('plate', clean);
+    }
+    if (matches.length === 0) {
+      await collectFromQuery('ambulanceCode', rawUpper);
+    }
+
     if (matches.length === 0) return null;
     matches.sort((a, b) =>
       (b.createdAtIso || '').localeCompare(a.createdAtIso || '')
     );
     return matches[0];
+  } catch {
+    return null;
+  }
+};
+
+const buildVehicleDocKey = (ambulanceId: string, docType: string): string =>
+  `${ambulanceId}__${docType.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+export const saveVehicleDocFileToFirebase = async (
+  ambulanceId: string,
+  docType: string,
+  fileName: string,
+  fileDataUrl: string,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; skippedTooLarge?: boolean; error?: string }> => {
+  if (fileDataUrl.length > 750_000) {
+    return {
+      ok: false,
+      skippedTooLarge: true,
+      error: 'Archivo > 550 KB: guardado en almacenamiento local (IndexedDB) y Google Drive.',
+    };
+  }
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    await setDoc(doc(db, 'ambufleet_vehicle_docs', buildVehicleDocKey(ambulanceId, docType)), {
+      ambulanceId,
+      docType,
+      fileName,
+      fileDataUrl,
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error guardando documento en Firestore.',
+    };
+  }
+};
+
+export const fetchVehicleDocFileFromFirebase = async (
+  ambulanceId: string,
+  docType: string,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<string | null> => {
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    const snap = await getDoc(
+      doc(db, 'ambufleet_vehicle_docs', buildVehicleDocKey(ambulanceId, docType))
+    );
+    if (snap.exists() && typeof snap.data()?.fileDataUrl === 'string') {
+      return snap.data().fileDataUrl as string;
+    }
+    return null;
   } catch {
     return null;
   }
