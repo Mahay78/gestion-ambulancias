@@ -72,6 +72,7 @@ export interface DriveUploadResult {
   ok: boolean;
   fileUrl?: string;
   fileId?: string;
+  folderUrl?: string;
   error?: string;
 }
 
@@ -118,6 +119,7 @@ export const uploadToGoogleDrive = async (params: {
       ok?: boolean;
       fileUrl?: string;
       fileId?: string;
+      folderUrl?: string;
       rootFolderUrl?: string;
       error?: string;
     };
@@ -125,7 +127,12 @@ export const uploadToGoogleDrive = async (params: {
       saveDriveFolderUrl(data.rootFolderUrl);
     }
     if (data.ok) {
-      return { ok: true, fileUrl: data.fileUrl, fileId: data.fileId };
+      return {
+        ok: true,
+        fileUrl: data.fileUrl,
+        fileId: data.fileId,
+        folderUrl: data.folderUrl,
+      };
     }
     return { ok: false, error: data.error || 'Error en Google Apps Script.' };
   } catch (err) {
@@ -224,6 +231,53 @@ export const sendEmailViaLinkedGmail = async (params: {
         err instanceof Error
           ? err.message
           : 'Error de red al conectar con flotaambulz@gmail.com.',
+    };
+  }
+};
+
+export const ensureUnitDriveFolder = async (
+  unitFolderName: string
+): Promise<{ ok: boolean; folderUrl?: string; error?: string }> => {
+  const webhookUrl = getDriveWebhookUrl();
+  if (!webhookUrl) {
+    return {
+      ok: false,
+      error: 'Configura la URL del Web App de Google Drive en Backup.',
+    };
+  }
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        token: getDriveSecretToken(),
+        action: 'ensure_unit_folder',
+        subfolder: unitFolderName,
+      }),
+    });
+    if (!res.ok) {
+      return { ok: false, error: `HTTP ${res.status} al crear carpeta en Drive.` };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      folderUrl?: string;
+      rootFolderUrl?: string;
+      error?: string;
+    };
+    if (data.rootFolderUrl) {
+      saveDriveFolderUrl(data.rootFolderUrl);
+    }
+    if (data.ok && data.folderUrl) {
+      return { ok: true, folderUrl: data.folderUrl };
+    }
+    return {
+      ok: false,
+      error: data.error || 'Actualiza GOOGLE_DRIVE_SCRIPT.gs para usar ensure_unit_folder.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error de red con Google Drive.',
     };
   }
 };

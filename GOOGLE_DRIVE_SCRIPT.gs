@@ -59,6 +59,22 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 2a. Crear u obtener subcarpeta exclusiva de una ambulancia
+    if (payload.action === 'ensure_unit_folder' && payload.subfolder) {
+      var unitFolders = rootFolder.getFoldersByName(payload.subfolder);
+      var unitFolder = unitFolders.hasNext()
+        ? unitFolders.next()
+        : rootFolder.createFolder(payload.subfolder);
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          folderId: unitFolder.getId(),
+          folderUrl: unitFolder.getUrl(),
+          rootFolderUrl: rootFolder.getUrl(),
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 2b. Registrar parte cerrado en Google Sheets (Base_Datos_Partes_Cerrados)
     if (payload.action === 'append_closed_report' && payload.record) {
       var sheetFileName = 'Base_Datos_Partes_Cerrados';
@@ -249,6 +265,7 @@ function doPost(e) {
         ok: true,
         fileId: file.getId(),
         fileUrl: file.getUrl(),
+        folderUrl: targetFolder.getUrl(),
         rootFolderUrl: rootFolder.getUrl(),
       })
     ).setMimeType(ContentService.MimeType.JSON);

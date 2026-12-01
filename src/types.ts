@@ -103,6 +103,7 @@ export interface Ambulance {
   sanitaryCertExpiry: string; // YYYY-MM-DD
   insuranceExpiry: string; // YYYY-MM-DD
   documents?: VehicleDocument[];
+  driveFolderUrl?: string;
   lastServiceDate: string;
   lastServiceMileage: number;
   notes: string;

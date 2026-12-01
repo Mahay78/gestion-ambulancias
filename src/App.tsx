@@ -120,6 +120,7 @@ import {
   saveDriveSecretToken,
   uploadDataUrlToUnitFolder,
   uploadToGoogleDrive,
+  ensureUnitDriveFolder,
   openGoogleDriveFolder,
   appendClosedReportToGoogleSheet,
   fetchPendingUnitReportsFromDrive,
@@ -1214,7 +1215,42 @@ export function App() {
     };
     setAmbulances((prev) => [...prev, created]);
     logAudit('Alta de unidad', `${created.code} (${created.plate})`, `${created.brand} ${created.model}`);
+    if (isOnline) {
+      void ensureUnitDriveFolder(`${created.code} (${created.plate})`).then(
+        (res) => {
+          if (res.ok && res.folderUrl) {
+            setAmbulances((prev) =>
+              prev.map((a) =>
+                a.id === newId ? { ...a, driveFolderUrl: res.folderUrl } : a
+              )
+            );
+          }
+        }
+      );
+    }
     return newId;
+  };
+
+  const handleOpenUnitDriveFolder = async (amb: Ambulance) => {
+    if (amb.driveFolderUrl) {
+      window.open(amb.driveFolderUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const folderName = `${amb.code} (${amb.plate})`;
+    const res = await ensureUnitDriveFolder(folderName);
+    if (res.ok && res.folderUrl) {
+      setAmbulances((prev) =>
+        prev.map((a) =>
+          a.id === amb.id ? { ...a, driveFolderUrl: res.folderUrl } : a
+        )
+      );
+      window.open(res.folderUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      alert(
+        res.error ||
+          `No se pudo crear la carpeta "${folderName}" en Google Drive. Revisa el Token Secreto en Backup.`
+      );
+    }
   };
 
   const handleDeleteAmbulance = (id: string) => {
@@ -1358,16 +1394,17 @@ export function App() {
           base64Content: updatedDoc.fileDataUrl,
           subfolder: `${targetAmb.code} (${targetAmb.plate})`,
         }).then((driveRes) => {
-          if (driveRes.ok && driveRes.fileUrl) {
+          if (driveRes.ok && (driveRes.fileUrl || driveRes.folderUrl)) {
             setAmbulances((prev) =>
               prev.map((a) => {
                 if (a.id !== ambulanceId) return a;
                 const currentDocs = ensureAmbulanceDocuments(a);
                 return {
                   ...a,
+                  driveFolderUrl: driveRes.folderUrl || a.driveFolderUrl,
                   documents: currentDocs.map((d) =>
                     d.type === updatedDoc.type
-                      ? { ...d, fileUrl: driveRes.fileUrl }
+                      ? { ...d, fileUrl: driveRes.fileUrl || d.fileUrl }
                       : d
                   ),
                 };
@@ -3694,6 +3731,7 @@ export function App() {
             onUpdateLegalDates={handleUpdateLegalDates}
             onUpdateVehicleDocument={handleUpdateVehicleDocument}
             onLoadVehicleDocFile={handleLoadVehicleDocFile}
+            onOpenUnitDriveFolder={handleOpenUnitDriveFolder}
             onUpdateBodyAndVisualState={handleUpdateBodyAndVisualState}
             onRestockVehiclePart={handleRestockVehiclePart}
             onUpdateVehiclePartQty={handleUpdateVehiclePartQty}

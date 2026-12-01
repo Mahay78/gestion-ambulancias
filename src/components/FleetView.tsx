@@ -41,6 +41,7 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
+  FolderOpen,
 } from 'lucide-react';
 import { PlateScannerModal } from './PlateScannerModal';
 import { QrLabelsModal } from './QrLabelsModal';
@@ -80,6 +81,7 @@ interface FleetViewProps {
     ambulanceId: string,
     docType: VehicleDocument['type']
   ) => Promise<string | null>;
+  onOpenUnitDriveFolder?: (amb: Ambulance) => void;
   onUpdateBodyAndVisualState?: (
     ambulanceId: string,
     patch: Partial<Pick<Ambulance, 'bodyDamages' | 'tires' | 'batteries'>>
@@ -117,6 +119,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onUpdateLegalDates,
   onUpdateVehicleDocument,
   onLoadVehicleDocFile,
+  onOpenUnitDriveFolder,
   onUpdateBodyAndVisualState,
   onRestockVehiclePart,
   onUpdateVehiclePartQty,
@@ -883,6 +886,27 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
                   {openSections.docs && (
                   <div className="px-4 pb-4 space-y-2.5 text-xs border-t border-slate-200/70 pt-3">
+                    {onOpenUnitDriveFolder && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-blue-50/70 border border-blue-200">
+                        <span className="text-[11px] font-bold text-blue-900 flex items-center gap-1.5">
+                          <FolderOpen className="w-4 h-4 text-blue-600" />
+                          Carpeta exclusiva en Google Drive:{' '}
+                          <span className="font-mono">
+                            {selectedAmb.code} ({selectedAmb.plate})
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenUnitDriveFolder(selectedAmb)}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          {selectedAmb.driveFolderUrl
+                            ? 'Abrir Carpeta Drive'
+                            : 'Crear / Abrir Carpeta Drive'}
+                        </button>
+                      </div>
+                    )}
                     {ensureAmbulanceDocuments(selectedAmb).map((doc) => {
                       const diffDays = calculateDaysRemaining(doc.expiryDate);
                       const meta = getExpiryBadgeMeta(diffDays);
