@@ -455,30 +455,62 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                             Albarán Repuestos ({selectedWo.partsDeliverySignature ? 'Firmado' : 'Firmar / PDF'})
                           </button>
                         )}
-                        <div>
-                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
-                            Estado (Reportada → Cerrada)
+                        <div className="w-full sm:w-auto">
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Estado (toca para cambiar)
                           </label>
-                          <select
-                            value={selectedWo.status}
-                            onChange={(e) =>
-                              onUpdateWorkOrderStatus(
-                                selectedWo.id,
-                                e.target.value as WorkOrderStatus
-                              )
-                            }
-                            className="text-xs font-bold rounded-lg border border-slate-300 px-3 py-2 bg-slate-50 text-slate-900"
-                          >
-                            <option value="Reportada">1. Reportada</option>
-                            <option value="Asignada">2. Asignada a Taller</option>
-                            <option value="En taller">
-                              3. En taller (Ambulancia → En taller)
-                            </option>
-                            <option value="Reparada">4. Reparada</option>
-                            <option value="Cerrada">
-                              5. Cerrada (Ambulancia → Disponible)
-                            </option>
-                          </select>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(
+                              [
+                                {
+                                  status: 'Reportada' as WorkOrderStatus,
+                                  label: '1. Reportada',
+                                  activeCls: 'bg-slate-800 text-white border-slate-900',
+                                },
+                                {
+                                  status: 'Asignada' as WorkOrderStatus,
+                                  label: '2. Asignada',
+                                  activeCls: 'bg-blue-600 text-white border-blue-700',
+                                },
+                                {
+                                  status: 'En taller' as WorkOrderStatus,
+                                  label: '3. En taller',
+                                  activeCls: 'bg-amber-500 text-white border-amber-600',
+                                },
+                                {
+                                  status: 'Reparada' as WorkOrderStatus,
+                                  label: '4. Reparada',
+                                  activeCls: 'bg-indigo-600 text-white border-indigo-700',
+                                },
+                                {
+                                  status: 'Cerrada' as WorkOrderStatus,
+                                  label: '5. Cerrada',
+                                  activeCls: 'bg-emerald-600 text-white border-emerald-700',
+                                },
+                              ]
+                            ).map((step) => {
+                              const isActive = selectedWo.status === step.status;
+                              return (
+                                <button
+                                  key={step.status}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateWorkOrderStatus(
+                                      selectedWo.id,
+                                      step.status
+                                    )
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                                    isActive
+                                      ? `${step.activeCls} shadow-xs`
+                                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {step.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
                     </div>
