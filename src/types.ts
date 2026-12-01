@@ -9,6 +9,16 @@ export type DocumentType =
   | 'Certificado Técnico-Sanitario'
   | 'Ficha Técnica';
 
+export interface VehicleDocumentHistoryEntry {
+  archivedAt: string;
+  issueDate?: string;
+  expiryDate: string;
+  number?: string;
+  fileName?: string;
+  fileUrl?: string;
+  reason: string;
+}
+
 export interface VehicleDocument {
   id: string;
   type: DocumentType;
@@ -20,6 +30,7 @@ export interface VehicleDocument {
   fileUrl?: string;
   hasStoredFile?: boolean;
   notes?: string;
+  history?: VehicleDocumentHistoryEntry[];
 }
 
 export interface VehicleOnboardPart {

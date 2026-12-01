@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { collectAllDocumentAlerts } from '../utils/expiryAlerts';
 import { getLocalDateString } from '../utils/dateUtils';
+import { detectActiveWarranties } from '../utils/warrantyDetector';
 import {
   LayoutGrid,
   CheckCircle2,
@@ -30,6 +31,7 @@ import {
   BatteryCharging,
   Printer,
   Check,
+  ShieldAlert,
 } from 'lucide-react';
 
 export interface PizarraTodoItem {
@@ -594,6 +596,68 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
             </div>
 
             <div className="p-5 space-y-5 text-xs">
+              {(() => {
+                const warranties = detectActiveWarranties(
+                  activeUnit.amb.id,
+                  activeUnit.amb.mileage,
+                  workOrders,
+                  workshops
+                );
+                const cutoffMs = Date.now() - 90 * 24 * 60 * 60 * 1000;
+                const recentClosed = workOrders
+                  .filter((w) => {
+                    if (w.ambulanceId !== activeUnit.amb.id || w.status !== 'Cerrada') {
+                      return false;
+                    }
+                    const refDate = w.exitDate || w.completedAt || w.entryDate || w.createdAt;
+                    const t = refDate ? new Date(`${refDate}T12:00:00`).getTime() : NaN;
+                    return !Number.isNaN(t) && t >= cutoffMs;
+                  })
+                  .sort((a, b) =>
+                    (b.exitDate || b.createdAt).localeCompare(a.exitDate || a.createdAt)
+                  );
+
+                if (warranties.length === 0 && recentClosed.length === 0) {
+                  return null;
+                }
+
+                const topWarranty = warranties[0];
+                const lastClosed = recentClosed[0];
+
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2.5">
+                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5 min-w-0">
+                      {topWarranty ? (
+                        <>
+                          <p className="font-extrabold text-xs">
+                            🛡️ Posible garantía vigente ({topWarranty.workOrder.code} • {topWarranty.workshop?.name || 'Taller externo'})
+                          </p>
+                          <p className="text-[11px] text-amber-900">
+                            Reparación previa: «{topWarranty.workOrder.title}» (
+                            {topWarranty.daysRemaining !== null
+                              ? `${topWarranty.daysRemaining} días restantes`
+                              : topWarranty.kmRemaining !== null
+                              ? `${topWarranty.kmRemaining.toLocaleString()} km restantes`
+                              : topWarranty.warrantyText}
+                            ). Revisa antes de abrir orden con coste.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="font-extrabold text-xs">
+                            ⚠️ Historial reciente (últimos 90 días): {recentClosed.length} orden(es) cerrada(s)
+                          </p>
+                          <p className="text-[11px] text-amber-900">
+                            Última: {lastClosed.code} — «{lastClosed.title}» ({lastClosed.exitDate || lastClosed.createdAt}).
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Lista automática de cosas por hacer */}
               <div className="space-y-2">
                 <h4 className="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">

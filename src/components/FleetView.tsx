@@ -933,9 +933,19 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       const handleQuickRenew = () => {
                         const todayStr = getLocalDateString();
                         const baseDateStr = diffDays < 0 ? todayStr : doc.expiryDate;
+                        const prevEntry = {
+                          archivedAt: todayStr,
+                          issueDate: doc.issueDate,
+                          expiryDate: doc.expiryDate,
+                          number: doc.number,
+                          fileName: doc.fileName,
+                          fileUrl: doc.fileUrl,
+                          reason: `Renovación (+${renewMonths}m)`,
+                        };
                         updateDocField({
                           issueDate: todayStr,
                           expiryDate: addMonthsLocal(baseDateStr, renewMonths),
+                          history: [prevEntry, ...(doc.history || [])].slice(0, 15),
                         });
                       };
 
@@ -951,10 +961,27 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             0.68,
                             8 * 1024 * 1024
                           );
+                          const nextHistory =
+                            doc.fileName || doc.fileUrl
+                              ? [
+                                  {
+                                    archivedAt: getLocalDateString(),
+                                    issueDate: doc.issueDate,
+                                    expiryDate: doc.expiryDate,
+                                    number: doc.number,
+                                    fileName: doc.fileName,
+                                    fileUrl: doc.fileUrl,
+                                    reason: 'Archivo sustituido',
+                                  },
+                                  ...(doc.history || []),
+                                ].slice(0, 15)
+                              : doc.history;
                           updateDocField({
                             fileName: file.name,
                             fileDataUrl: compressed,
+                            fileUrl: undefined,
                             hasStoredFile: true,
+                            history: nextHistory,
                           });
                         } catch (err) {
                           alert(
@@ -1104,6 +1131,44 @@ export const FleetView: React.FC<FleetViewProps> = ({
                               />
                             </div>
                           </div>
+
+                          {doc.history && doc.history.length > 0 && (
+                            <details className="mt-2 pt-2 border-t border-slate-200/70">
+                              <summary className="cursor-pointer text-[11px] font-bold text-slate-600 hover:text-slate-900 select-none">
+                                Histórico de renovaciones ({doc.history.length})
+                              </summary>
+                              <div className="mt-1.5 space-y-1">
+                                {doc.history.map((h, idx) => (
+                                  <div
+                                    key={`${h.archivedAt}-${idx}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded bg-white/80 border border-slate-200/80 text-[11px] text-slate-600"
+                                  >
+                                    <span>
+                                      <strong className="text-slate-800">
+                                        {h.reason}
+                                      </strong>{' '}
+                                      • Vencía: {h.expiryDate || '—'}
+                                      {h.number ? ` • Nº ${h.number}` : ''}
+                                      {h.fileName ? ` • ${h.fileName}` : ''}
+                                    </span>
+                                    <span className="flex items-center gap-2 text-[10px] text-slate-400">
+                                      Archivado {h.archivedAt}
+                                      {h.fileUrl && (
+                                        <a
+                                          href={h.fileUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-blue-600 font-bold hover:underline"
+                                        >
+                                          Ver
+                                        </a>
+                                      )}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </details>
+                          )}
                         </div>
                       );
                     })}
