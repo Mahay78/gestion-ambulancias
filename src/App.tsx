@@ -16,15 +16,6 @@ import {
   WorkOrder,
   WorkOrderStatus,
 } from './types';
-import {
-  INITIAL_AMBULANCES,
-  INITIAL_CHECKLISTS,
-  INITIAL_EXTERNAL_WORKSHOPS,
-  INITIAL_PREVENTIVE_SCHEDULES,
-  INITIAL_SPARE_PARTS,
-  INITIAL_STOCK_MOVEMENTS,
-  INITIAL_WORK_ORDERS,
-} from './initialData';
 const DashboardView = lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
@@ -403,44 +394,32 @@ export function App() {
 
   const [ambulances, setAmbulances] = useState<Ambulance[]>(() =>
     hydrateAmbulancesWithFullFleet(
-      safeLoadFromStorage(`${STORAGE_KEY}_ambulances`, INITIAL_AMBULANCES)
+      safeLoadFromStorage(`${STORAGE_KEY}_ambulances`, [])
     )
   );
 
   const [workshops, setWorkshops] = useState<ExternalWorkshop[]>(() =>
-    safeLoadFromStorage(
-      `${STORAGE_KEY}_workshops`,
-      INITIAL_EXTERNAL_WORKSHOPS
-    )
+    safeLoadFromStorage(`${STORAGE_KEY}_workshops`, [])
   );
 
   const [preventiveSchedules, setPreventiveSchedules] = useState<
     PreventiveSchedule[]
-  >(() =>
-    safeLoadFromStorage(
-      `${STORAGE_KEY}_preventive`,
-      INITIAL_PREVENTIVE_SCHEDULES
-    )
-  );
+  >(() => safeLoadFromStorage(`${STORAGE_KEY}_preventive`, []));
 
   const [checklists, setChecklists] = useState<FleetChecklist[]>(() =>
-    safeLoadFromStorage(`${STORAGE_KEY}_checklists`, INITIAL_CHECKLISTS)
+    safeLoadFromStorage(`${STORAGE_KEY}_checklists`, [])
   );
 
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>(() =>
-    hydrateWorkOrders(
-      safeLoadFromStorage(`${STORAGE_KEY}_workorders`, INITIAL_WORK_ORDERS)
-    )
+    hydrateWorkOrders(safeLoadFromStorage(`${STORAGE_KEY}_workorders`, []))
   );
 
   const [spareParts, setSpareParts] = useState<SparePart[]>(() =>
-    hydrateSpareParts(
-      safeLoadFromStorage(`${STORAGE_KEY}_parts`, INITIAL_SPARE_PARTS)
-    )
+    hydrateSpareParts(safeLoadFromStorage(`${STORAGE_KEY}_parts`, []))
   );
 
   const [stockMovements, setStockMovements] = useState<StockMovement[]>(() =>
-    safeLoadFromStorage(`${STORAGE_KEY}_movements`, INITIAL_STOCK_MOVEMENTS)
+    safeLoadFromStorage(`${STORAGE_KEY}_movements`, [])
   );
 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
@@ -2649,18 +2628,13 @@ export function App() {
     localStorage.removeItem(`${STORAGE_KEY}_workorders`);
     localStorage.removeItem(`${STORAGE_KEY}_parts`);
     localStorage.removeItem(`${STORAGE_KEY}_movements`);
-    setAmbulances(
-      INITIAL_AMBULANCES.map((a) => ({
-        ...a,
-        documents: ensureAmbulanceDocuments(a),
-      }))
-    );
-    setWorkshops(INITIAL_EXTERNAL_WORKSHOPS);
-    setPreventiveSchedules(INITIAL_PREVENTIVE_SCHEDULES);
-    setChecklists(INITIAL_CHECKLISTS);
-    setWorkOrders(INITIAL_WORK_ORDERS);
-    setSpareParts(INITIAL_SPARE_PARTS);
-    setStockMovements(INITIAL_STOCK_MOVEMENTS);
+    setAmbulances([]);
+    setWorkshops([]);
+    setPreventiveSchedules([]);
+    setChecklists([]);
+    setWorkOrders([]);
+    setSpareParts([]);
+    setStockMovements([]);
   };
 
   const allNavItems: {
@@ -4008,7 +3982,60 @@ export function App() {
                 className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2"
               >
                 <FileSpreadsheet className="w-4 h-4" />
-                Exportar Flota (21) y Stock a Excel (.CSV)
+                Exportar Flota ({ambulances.length}) y Stock a Excel (.CSV)
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const confirmed = window.confirm(
+                    '¿Seguro que quieres DEJAR TODO A CERO? Se borrarán todas las ambulancias, órdenes, preventivos, partes, repuestos y talleres tanto en este dispositivo como en Firebase.'
+                  );
+                  if (!confirmed) return;
+                  ambulancesRef.current = [];
+                  checklistsRef.current = [];
+                  setAmbulances([]);
+                  setWorkshops([]);
+                  setPreventiveSchedules([]);
+                  setChecklists([]);
+                  setWorkOrders([]);
+                  setSpareParts([]);
+                  setStockMovements([]);
+                  setClosedReports([]);
+                  setAuditLogs([]);
+                  safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
+                  if (cloudConfig.enabled && isOnline) {
+                    const pid =
+                      cloudConfig.firebaseProjectId ||
+                      DEFAULT_FIREBASE_CONFIG.projectId;
+                    const key =
+                      cloudConfig.firebaseApiKey ||
+                      DEFAULT_FIREBASE_CONFIG.apiKey;
+                    await pushFleetStateToFirebase(
+                      {
+                        updatedAt: new Date().toISOString(),
+                        updatedByRole: currentRole,
+                        ambulances: [],
+                        workshops: [],
+                        preventiveSchedules: [],
+                        checklists: [],
+                        workOrders: [],
+                        spareParts: [],
+                        stockMovements: [],
+                        auditLogs: [],
+                      },
+                      pid,
+                      key
+                    );
+                    await publishPublicPlates([], pid, key);
+                  }
+                  setFirebaseStatusMsg('🧹 Todo dejado a cero (local y nube).');
+                  setShowBackupModal(false);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Dejar todo a cero (Vaciar Flota, Órdenes y Nube)
               </button>
             </div>
 

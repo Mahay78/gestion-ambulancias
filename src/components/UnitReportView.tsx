@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { INITIAL_AMBULANCES } from '../initialData';
 import { compressImageFile } from '../utils/imageCompression';
 import { getLocalDateString } from '../utils/dateUtils';
 import { uploadDataUrlToUnitFolder } from '../utils/driveSync';
@@ -39,16 +38,7 @@ export const UnitReportView: React.FC<UnitReportViewProps> = ({
   onExitToLogin,
   onLocalFallbackSubmit,
 }) => {
-  const [platesList, setPlatesList] = useState<PublicPlateEntry[]>(() =>
-    INITIAL_AMBULANCES.map((a) => ({
-      id: a.id,
-      code: a.code,
-      plate: a.plate,
-      brand: a.brand,
-      model: a.model,
-      mileage: a.mileage,
-    }))
-  );
+  const [platesList, setPlatesList] = useState<PublicPlateEntry[]>([]);
 
   const [plateInput, setPlateInput] = useState('');
   const [selectedPlateEntry, setSelectedPlateEntry] =
