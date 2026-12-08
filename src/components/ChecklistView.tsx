@@ -10,7 +10,7 @@ import {
   WorkOrder,
 } from '../types';
 import { detectActiveWarranties } from '../utils/warrantyDetector';
-import { DEFAULT_CHECKLIST_TEMPLATE } from '../initialData';
+import { DEFAULT_CHECKLIST_TEMPLATE } from '../constants/checklistTemplate';
 import { SignaturePad } from './SignaturePad';
 import { PlateScannerModal } from './PlateScannerModal';
 import { VoiceDictationButton } from './VoiceDictationButton';

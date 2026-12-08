@@ -97,7 +97,12 @@ export interface BoardTask {
   createdAt: string;
 }
 
-export interface Ambulance {
+export interface SyncMetadata {
+  updatedAt?: string;
+  deletedAt?: string;
+}
+
+export interface Ambulance extends SyncMetadata {
   id: string;
   code: string; // ej. AMB-01 .. AMB-21
   plate: string; // Matrícula
@@ -135,7 +140,7 @@ export type PreventiveCategory =
   | 'Climatización y Célula Sanitaria'
   | 'ITV / Legal';
 
-export interface PreventiveSchedule {
+export interface PreventiveSchedule extends SyncMetadata {
   id: string;
   ambulanceId: string;
   category: PreventiveCategory;
@@ -167,7 +172,7 @@ export interface MissingVehiclePartReport {
   actionRequired: 'Reponer en vehículo' | 'Sustituir en taller';
 }
 
-export interface FleetChecklist {
+export interface FleetChecklist extends SyncMetadata {
   id: string;
   ambulanceId: string;
   date: string;
@@ -220,7 +225,7 @@ export type WorkshopSpecialty =
   | 'Chapa y Pintura'
   | 'Servicio Oficial Marca';
 
-export interface ExternalWorkshop {
+export interface ExternalWorkshop extends SyncMetadata {
   id: string;
   name: string;
   contactPerson: string;
@@ -253,7 +258,7 @@ export interface WorkOrderPartUsed {
   deductedFromStock?: boolean;
 }
 
-export interface WorkOrder {
+export interface WorkOrder extends SyncMetadata {
   id: string;
   code: string;
   ambulanceId: string;
@@ -293,7 +298,7 @@ export type PartCategory =
   | 'Dotación a Bordo Vehículo'
   | 'Otros / Varios';
 
-export interface SparePart {
+export interface SparePart extends SyncMetadata {
   id: string;
   sku: string;
   name: string;
@@ -313,7 +318,7 @@ export type StockMovementType =
   | 'Entrada'
   | 'Ajuste';
 
-export interface StockMovement {
+export interface StockMovement extends SyncMetadata {
   id: string;
   date: string;
   partId: string;
@@ -326,7 +331,7 @@ export interface StockMovement {
   performedBy: string;
 }
 
-export interface AuditLogEntry {
+export interface AuditLogEntry extends SyncMetadata {
   id: string;
   timestamp: string;
   role: UserRole;

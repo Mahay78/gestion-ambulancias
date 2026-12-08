@@ -1,21 +1,64 @@
 import { STORAGE_KEY } from './storage';
 
 const MANAGER_PIN_HASH_KEY = `${STORAGE_KEY}_manager_pin_hash`;
+const PBKDF2_PREFIX = 'pbkdf2$';
+const PBKDF2_ITERATIONS = 100_000;
+
+const bytesToHex = (bytes: Uint8Array): string =>
+  Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+const hexToBytes = (hex: string): Uint8Array => {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+};
 
 export const sha256Hex = async (text: string): Promise<string> => {
   const data = new TextEncoder().encode(text);
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+  return bytesToHex(new Uint8Array(hashBuffer));
 };
 
-// SHA-256 de la clave local por defecto
+const pbkdf2Hex = async (secret: string, saltBytes: Uint8Array): Promise<string> => {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes as BufferSource,
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derived));
+};
+
+// Hash legacy para acceso local offline de respaldo (recomendado: Firebase Auth Email/Contraseña)
 const EXPECTED_LOCAL_HASH =
   '9c333c87423f9a647f079634346c6bb95604f6d0d66676b8b893aac46aa82b5a';
 
-// SHA-256 por defecto del PIN "1978"
+// Hash inicial del PIN de Encargado (cambiar desde Ajustes/Backup al primer acceso)
 const DEFAULT_PIN_HASH =
   '46635b56d3c7f0b7bb26adae2a1692debbfd145d4a0986a9137fe91e73e70360';
+
+export const hasCustomManagerPin = (): boolean => {
+  try {
+    return Boolean(localStorage.getItem(MANAGER_PIN_HASH_KEY));
+  } catch {
+    return false;
+  }
+};
 
 export const verifyLocalAccessPassword = async (input: string): Promise<boolean> => {
   const normalized = input.trim().toLowerCase();
@@ -26,23 +69,45 @@ export const verifyLocalAccessPassword = async (input: string): Promise<boolean>
 export const verifyManagerPin = async (pin: string): Promise<boolean> => {
   const clean = pin.trim();
   if (!/^\d{4}$/.test(clean)) return false;
-  const digest = await sha256Hex(clean);
+
+  let savedHash: string | null = null;
   try {
-    const savedHash = localStorage.getItem(MANAGER_PIN_HASH_KEY);
-    return digest === (savedHash || DEFAULT_PIN_HASH);
+    savedHash = localStorage.getItem(MANAGER_PIN_HASH_KEY);
   } catch {
-    return digest === DEFAULT_PIN_HASH;
+    savedHash = null;
   }
+
+  if (savedHash && savedHash.startsWith(PBKDF2_PREFIX)) {
+    const parts = savedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex, expectedHex] = parts;
+    const derived = await pbkdf2Hex(clean, hexToBytes(saltHex));
+    return derived === expectedHex;
+  }
+
+  const digest = await sha256Hex(clean);
+  return digest === (savedHash || DEFAULT_PIN_HASH);
 };
 
 export const updateManagerPin = async (newPin: string): Promise<boolean> => {
   const clean = newPin.trim();
   if (!/^\d{4}$/.test(clean)) return false;
-  const digest = await sha256Hex(clean);
   try {
-    localStorage.setItem(MANAGER_PIN_HASH_KEY, digest);
+    const salt = new Uint8Array(16);
+    crypto.getRandomValues(salt);
+    const derived = await pbkdf2Hex(clean, salt);
+    localStorage.setItem(
+      MANAGER_PIN_HASH_KEY,
+      `${PBKDF2_PREFIX}${bytesToHex(salt)}$${derived}`
+    );
     return true;
   } catch {
-    return false;
+    try {
+      const digest = await sha256Hex(clean);
+      localStorage.setItem(MANAGER_PIN_HASH_KEY, digest);
+      return true;
+    } catch {
+      return false;
+    }
   }
 };

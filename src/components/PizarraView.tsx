@@ -336,7 +336,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     }
   }, [initialSelectedAmbulanceId]);
   const [filterMode, setFilterMode] = useState<
-    'Todas' | 'Con pendientes' | 'Al día' | 'En taller'
+    'Todas' | 'Críticas' | 'Con pendientes' | 'Con garantía' | 'En taller' | 'Al día'
   >('Todas');
   const [newTaskText, setNewTaskText] = useState('');
   const [selectedBreakdownIds, setSelectedBreakdownIds] = useState<
@@ -365,18 +365,24 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
         (t) => t.urgency === 'critical'
       ).length;
       const totalPending = autoTodos.length + manualPending.length;
+      const hasActiveWarranty =
+        detectActiveWarranties(amb.id, amb.mileage, workOrders, workshops)
+          .length > 0;
       return {
         amb,
         autoTodos,
         manualTasks: amb.boardTasks || [],
         criticalCount,
         totalPending,
+        hasActiveWarranty,
       };
     });
-  }, [ambulances, workOrders, checklists, preventiveSchedules, today]);
+  }, [ambulances, workOrders, checklists, preventiveSchedules, workshops, today]);
 
   const filteredSummaries = unitSummaries.filter((u) => {
+    if (filterMode === 'Críticas') return u.criticalCount > 0;
     if (filterMode === 'Con pendientes') return u.totalPending > 0;
+    if (filterMode === 'Con garantía') return u.hasActiveWarranty;
     if (filterMode === 'Al día') return u.totalPending === 0;
     if (filterMode === 'En taller') return u.amb.status === 'En taller';
     return true;
@@ -463,22 +469,33 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {(['Todas', 'Con pendientes', 'Al día', 'En taller'] as const).map(
-            (mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setFilterMode(mode)}
-                className={`px-3 py-1.5 rounded-xl font-bold transition ${
-                  filterMode === mode
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {mode}
-              </button>
-            )
-          )}
+          {(
+            [
+              'Todas',
+              'Críticas',
+              'Con pendientes',
+              'Con garantía',
+              'En taller',
+              'Al día',
+            ] as const
+          ).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setFilterMode(mode)}
+              className={`px-3 py-1.5 rounded-xl font-bold transition ${
+                filterMode === mode
+                  ? mode === 'Críticas'
+                    ? 'bg-rose-600 text-white'
+                    : mode === 'Con garantía'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {mode}
+            </button>
+          ))}
           <button
             type="button"
             onClick={() => setShowClosedModal(true)}

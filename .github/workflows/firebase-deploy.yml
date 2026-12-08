@@ -1,0 +1,92 @@
+# Despliegue automático a Firebase (Hosting + Reglas Firestore/Storage)
+#
+# Configuración única en GitHub (Settings -> Secrets and variables -> Actions -> New repository secret):
+#   Nombre del secreto: FIREBASE_SERVICE_ACCOUNT
+#   Valor: JSON de cuenta de servicio generado en Firebase Console ->
+#          Configuración del proyecto -> Cuentas de servicio -> Generar nueva clave privada
+#
+# IMPORTANTE antes de activar reglas estrictas por primera vez:
+#   Crea las cuentas Email/Contraseña de Encargado y Operador en
+#   Firebase Console -> Authentication -> Users.
+
+name: Deploy to Firebase
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      deploy_rules:
+        description: "Desplegar también reglas de Firestore y Storage"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "firebase-deploy"
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy-firebase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Firebase secret is configured
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SA" ]; then
+            echo "::error::Falta el secreto FIREBASE_SERVICE_ACCOUNT en GitHub (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build project
+        run: npm run build
+
+      - name: Write temporary Firebase credentials
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          CRED_PATH="$RUNNER_TEMP/firebase-sa.json"
+          printf '%s' "$FIREBASE_SA" > "$CRED_PATH"
+          chmod 600 "$CRED_PATH"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CRED_PATH" >> "$GITHUB_ENV"
+
+      - name: Deploy to Firebase (Hosting + Rules)
+        env:
+          DEPLOY_RULES: ${{ inputs.deploy_rules != false }}
+        run: |
+          if [ "$DEPLOY_RULES" = "true" ]; then
+            TARGETS="hosting,firestore:rules,storage"
+          else
+            TARGETS="hosting"
+          fi
+          echo "Desplegando en gestion-ambulancias-flota: $TARGETS"
+          npx --yes firebase-tools@13 deploy \
+            --project gestion-ambulancias-flota \
+            --only "$TARGETS" \
+            --non-interactive
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json"

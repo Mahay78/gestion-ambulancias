@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import {
+  compactTombstones,
+  filterActiveItems,
+  mergeCollectionById,
+  stampEntityUpdate,
+} from '../syncMerge';
+
+describe('syncMerge LWW and tombstones', () => {
+  it('resolves conflicts by newer updatedAt timestamp when local changes are pending', () => {
+    const local = [
+      { id: '1', name: 'OlderLocal', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { id: '2', name: 'NewerLocal', updatedAt: '2026-12-01T12:00:00.000Z' },
+      { id: '3', name: 'OnlyLocal', updatedAt: '2026-12-01T12:05:00.000Z' },
+    ];
+    const remote = [
+      { id: '1', name: 'NewerRemote', updatedAt: '2026-12-01T11:00:00.000Z' },
+      { id: '2', name: 'OlderRemote', updatedAt: '2026-12-01T09:00:00.000Z' },
+      { id: '4', name: 'OnlyRemote', updatedAt: '2026-12-01T11:30:00.000Z' },
+    ];
+
+    const merged = mergeCollectionById(local, remote, true);
+    const byId = new Map(merged.map((m) => [m.id, m.name]));
+
+    expect(byId.get('1')).toBe('NewerRemote');
+    expect(byId.get('2')).toBe('NewerLocal');
+    expect(byId.get('3')).toBe('OnlyLocal');
+    expect(byId.get('4')).toBe('OnlyRemote');
+  });
+
+  it('prevents resurrection when remote tombstone is newer than local edit', () => {
+    const local: Array<{ id: string; name: string; updatedAt?: string; deletedAt?: string }> = [
+      { id: '1', name: 'StaleEdit', updatedAt: '2026-12-01T08:00:00.000Z' },
+    ];
+    const remote: Array<{ id: string; name: string; updatedAt?: string; deletedAt?: string }> = [
+      {
+        id: '1',
+        name: 'StaleEdit',
+        updatedAt: '2026-12-01T08:00:00.000Z',
+        deletedAt: '2026-12-01T09:30:00.000Z',
+      },
+    ];
+
+    const merged = mergeCollectionById(local, remote, true);
+    expect(merged[0].deletedAt).toBe('2026-12-01T09:30:00.000Z');
+    expect(filterActiveItems(merged)).toHaveLength(0);
+  });
+
+  it('compacts tombstones older than maxAgeDays while keeping recent ones', () => {
+    const nowMs = Date.parse('2026-12-08T12:00:00.000Z');
+    const items = [
+      { id: 'active', name: 'Active' },
+      { id: 'recent-del', name: 'Recent', deletedAt: '2026-12-01T12:00:00.000Z' },
+      { id: 'old-del', name: 'Old', deletedAt: '2026-10-01T12:00:00.000Z' },
+    ];
+
+    const compacted = compactTombstones(items, 30, nowMs);
+    expect(compacted.map((i) => i.id)).toEqual(['active', 'recent-del']);
+  });
+
+  it('stamps entity updatedAt ISO timestamp', () => {
+    const stamped = stampEntityUpdate({ id: 'x', label: 'test' }, '2026-12-08T10:00:00.000Z');
+    expect(stamped.updatedAt).toBe('2026-12-08T10:00:00.000Z');
+  });
+});

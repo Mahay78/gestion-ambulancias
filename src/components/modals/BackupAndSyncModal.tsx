@@ -1,0 +1,409 @@
+import React, { useState } from 'react';
+import {
+  Ambulance,
+  ExternalWorkshop,
+  FleetChecklist,
+  PreventiveSchedule,
+  SparePart,
+  StockMovement,
+  UserRole,
+  WorkOrder,
+} from '../../types';
+import {
+  CloudSyncConfig,
+  StorageUsageStats,
+  formatBytes,
+  loadAutoBackupSnapshot,
+} from '../../utils/storage';
+import { DEFAULT_FIREBASE_CONFIG } from '../../utils/firebaseSync';
+import { hasCustomManagerPin, updateManagerPin } from '../../utils/security';
+import {
+  backupFleetJsonToGoogleDrive,
+  openGoogleDriveFolder,
+  saveDriveSecretToken,
+  saveDriveWebhookUrl,
+} from '../../utils/driveSync';
+import { exportFleetAndStockToCSV } from '../../utils/shareAndPrint';
+import { getLocalDateString } from '../../utils/dateUtils';
+import {
+  Cloud,
+  Download,
+  FileSpreadsheet,
+  FolderOpen,
+  HardDrive,
+  History,
+  Lock,
+  RotateCcw,
+  Upload,
+  X,
+} from 'lucide-react';
+
+interface BackupAndSyncModalProps {
+  currentRole: UserRole;
+  storageStats: StorageUsageStats;
+  cloudConfig: CloudSyncConfig;
+  firebaseStatusMsg: string;
+  isSyncingFirebase: boolean;
+  driveWebhookUrl: string;
+  onDriveWebhookUrlChange: (url: string) => void;
+  driveSecretToken: string;
+  onDriveSecretTokenChange: (token: string) => void;
+  ambulances: Ambulance[];
+  workshops: ExternalWorkshop[];
+  preventiveSchedules: PreventiveSchedule[];
+  checklists: FleetChecklist[];
+  workOrders: WorkOrder[];
+  spareParts: SparePart[];
+  stockMovements: StockMovement[];
+  onDownloadJsonBackup: () => void;
+  onImportJsonBackup: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onRestoreAutoBackup: () => void;
+  onPushToFirebase: () => void;
+  onPullFromFirebase: () => void;
+  onResetAllData: () => Promise<void>;
+  onClose: () => void;
+}
+
+export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
+  currentRole,
+  storageStats,
+  cloudConfig,
+  firebaseStatusMsg,
+  isSyncingFirebase,
+  driveWebhookUrl,
+  onDriveWebhookUrlChange,
+  driveSecretToken,
+  onDriveSecretTokenChange,
+  ambulances,
+  workshops,
+  preventiveSchedules,
+  checklists,
+  workOrders,
+  spareParts,
+  stockMovements,
+  onDownloadJsonBackup,
+  onImportJsonBackup,
+  onRestoreAutoBackup,
+  onPushToFirebase,
+  onPullFromFirebase,
+  onResetAllData,
+  onClose,
+}) => {
+  const [newPinInput, setNewPinInput] = useState('');
+  const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const [driveStatusMsg, setDriveStatusMsg] = useState('');
+  const [isUploadingDrive, setIsUploadingDrive] = useState(false);
+
+  const autoSnap = loadAutoBackupSnapshot();
+  const customPinSet = hasCustomManagerPin();
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <HardDrive className="w-4 h-4 text-blue-600" />
+            Backup Automático, Almacenamiento y Sincronización
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+            aria-label="Cerrar modal backup"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Medidor de almacenamiento local */}
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+          <div className="flex items-center justify-between font-bold text-slate-800">
+            <span>Uso de Memoria Local (Offline Cache)</span>
+            <span>
+              {formatBytes(storageStats.usedBytes)} /{' '}
+              {formatBytes(storageStats.maxBytes)} ({storageStats.usagePercent}%)
+            </span>
+          </div>
+          <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+            <div
+              className={`h-full transition-all ${
+                storageStats.isCritical
+                  ? 'bg-rose-600'
+                  : storageStats.isWarning
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-600'
+              }`}
+              style={{ width: `${Math.max(3, storageStats.usagePercent)}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Las fotos adjuntas se comprimen automáticamente y se suben a Firebase Storage para mantener ligero el sincronizado.
+          </p>
+        </div>
+
+        {/* Snapshot de Backup Automático Local */}
+        <div className="p-3.5 rounded-xl bg-blue-50/60 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div>
+            <span className="font-bold text-blue-950 flex items-center gap-1.5">
+              <History className="w-3.5 h-3.5 text-blue-600" />
+              Punto de Restauración Automático Local
+            </span>
+            <span className="text-[11px] text-blue-700 block mt-0.5">
+              {autoSnap
+                ? `Última copia automática: ${new Date(autoSnap.timestamp).toLocaleString('es-ES')}`
+                : 'Se genera automáticamente tras cambios de datos.'}
+            </span>
+          </div>
+          {autoSnap && (
+            <button
+              type="button"
+              onClick={onRestoreAutoBackup}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
+            >
+              Restaurar Punto
+            </button>
+          )}
+        </div>
+
+        {/* Exportar / Importar Archivo JSON y CSV */}
+        <div className="space-y-2.5 text-xs">
+          <button
+            type="button"
+            onClick={onDownloadJsonBackup}
+            className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center justify-center gap-2"
+          >
+            <Download className="w-4 h-4" />
+            Descargar Copia de Seguridad Completa (.JSON)
+          </button>
+
+          <label className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold flex items-center justify-center gap-2 cursor-pointer">
+            <Upload className="w-4 h-4 text-blue-600" />
+            <span>Cargar / Restaurar Copia desde Archivo (.JSON)</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={onImportJsonBackup}
+              className="hidden"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => exportFleetAndStockToCSV(ambulances, spareParts)}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Exportar Flota ({ambulances.length}) y Stock a Excel (.CSV)
+          </button>
+
+          {currentRole === 'Encargado' && (
+            <button
+              type="button"
+              onClick={onResetAllData}
+              className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold flex items-center justify-center gap-2"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Dejar todo a cero (Vaciar Flota, Órdenes y Nube)
+            </button>
+          )}
+        </div>
+
+        {/* Sincronización Nube en Firebase */}
+        <div className="pt-3 border-t border-slate-200 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-slate-900 flex items-center gap-1.5">
+              <Cloud className="w-4 h-4 text-amber-500" />
+              Sincronización en la Nube con Firebase (2 Usuarios)
+            </span>
+            <a
+              href={DEFAULT_FIREBASE_CONFIG.hostingUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-bold text-blue-600 hover:underline"
+            >
+              Abrir App en Firebase Hosting ↗
+            </a>
+          </div>
+
+          <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-700">
+                Proyecto Firebase:{' '}
+                <strong className="font-mono text-slate-900">
+                  {cloudConfig.firebaseProjectId}
+                </strong>
+              </span>
+              {cloudConfig.lastSyncedAt && (
+                <span className="text-emerald-700 font-bold">
+                  Última sync:{' '}
+                  {new Date(cloudConfig.lastSyncedAt).toLocaleTimeString('es-ES')}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isSyncingFirebase}
+                onClick={onPushToFirebase}
+                className="py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Subir Datos a Firebase
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingFirebase}
+                onClick={onPullFromFirebase}
+                className="py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Descargar desde Firebase
+              </button>
+            </div>
+
+            {firebaseStatusMsg && (
+              <p className="text-[11px] font-medium text-slate-700 bg-white/90 p-2 rounded-lg border border-amber-200">
+                {firebaseStatusMsg}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Configuración del PIN rápido de 4 dígitos para el rol Encargado */}
+        {currentRole === 'Encargado' && (
+          <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-blue-600" />
+                PIN de Seguridad Rol Encargado (4 dígitos)
+              </span>
+              {!customPinSet && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                  Recomendado cambiar PIN inicial
+                </span>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                maxLength={4}
+                inputMode="numeric"
+                value={newPinInput}
+                onChange={(e) => {
+                  setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setPinSavedMsg('');
+                }}
+                placeholder="Nuevo PIN (4 dígitos)"
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 font-mono font-bold"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await updateManagerPin(newPinInput);
+                  if (ok) {
+                    setNewPinInput('');
+                    setPinSavedMsg('✅ PIN de Encargado actualizado con cifrado PBKDF2.');
+                  } else {
+                    setPinSavedMsg('⚠️ Introduce exactamente 4 dígitos numéricos.');
+                  }
+                }}
+                className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold"
+              >
+                Guardar PIN
+              </button>
+            </div>
+            {pinSavedMsg && (
+              <p className="text-[11px] font-semibold text-slate-700">
+                {pinSavedMsg}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Copia y archivo en Google Drive */}
+        <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-900 flex items-center gap-1.5">
+              <HardDrive className="w-4 h-4 text-emerald-600" />
+              Google Drive (Archivo y Respaldo Externo)
+            </span>
+            <button
+              type="button"
+              onClick={() => openGoogleDriveFolder()}
+              className="text-[11px] font-bold text-emerald-700 hover:underline flex items-center gap-1"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Abrir Carpeta Drive ↗
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Configura la URL del Web App de Apps Script y el Token Secreto (propiedad{' '}
+            <code className="font-mono">AMBUFLEET_SECRET_TOKEN</code> en Apps Script).
+          </p>
+          <input
+            type="password"
+            value={driveSecretToken}
+            onChange={(e) => {
+              onDriveSecretTokenChange(e.target.value);
+              saveDriveSecretToken(e.target.value);
+              setDriveStatusMsg('');
+            }}
+            placeholder="Token Secreto Drive/Email"
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px] font-mono"
+          />
+          <div className="flex gap-2">
+            <input
+              type="url"
+              value={driveWebhookUrl}
+              onChange={(e) => {
+                onDriveWebhookUrlChange(e.target.value);
+                saveDriveWebhookUrl(e.target.value);
+                setDriveStatusMsg('');
+              }}
+              placeholder="https://script.google.com/macros/s/.../exec"
+              className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={isUploadingDrive}
+              onClick={async () => {
+                setIsUploadingDrive(true);
+                setDriveStatusMsg('Subiendo copia JSON a Google Drive...');
+                const res = await backupFleetJsonToGoogleDrive(
+                  {
+                    exportedAt: new Date().toISOString(),
+                    ambulances,
+                    workshops,
+                    preventiveSchedules,
+                    checklists,
+                    workOrders,
+                    spareParts,
+                    stockMovements,
+                  },
+                  getLocalDateString()
+                );
+                setIsUploadingDrive(false);
+                if (res.ok) {
+                  setDriveStatusMsg(
+                    `✅ Backup subido a Google Drive (${res.fileUrl || 'Carpeta Ambu-lzflota/Backups'})`
+                  );
+                } else {
+                  setDriveStatusMsg(`⚠️ ${res.error}`);
+                }
+              }}
+              className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shrink-0"
+            >
+              Subir a Drive
+            </button>
+          </div>
+          {driveStatusMsg && (
+            <p className="text-[11px] font-semibold text-slate-700 break-all">
+              {driveStatusMsg}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
