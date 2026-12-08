@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FleetContextData,
+  GEMINI_KEY_UPDATED_EVENT,
   askFleetAiAssistant,
   getSavedGeminiFreeKey,
   saveGeminiFreeKey,
@@ -22,6 +23,10 @@ import {
 interface AiAssistantModalProps {
   fleetContext: FleetContextData;
   onClose: () => void;
+  cloudSyncEnabled?: boolean;
+  onSaveSharedGeminiKey?: (
+    key: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 interface ChatMsg {
@@ -45,6 +50,8 @@ const QUICK_PROMPTS = [
 export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   fleetContext,
   onClose,
+  cloudSyncEnabled = false,
+  onSaveSharedGeminiKey,
 }) => {
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
@@ -59,8 +66,41 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [showKeyConfig, setShowKeyConfig] = useState(false);
   const [geminiKey, setGeminiKey] = useState(() => getSavedGeminiFreeKey());
+  const [savingKey, setSavingKey] = useState(false);
   const [keySavedMsg, setKeySavedMsg] = useState('');
   const [copiedId, setCopiedId] = useState<string>('');
+
+  useEffect(() => {
+    const syncLocalKey = () => {
+      setGeminiKey(getSavedGeminiFreeKey());
+    };
+    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncLocalKey);
+    return () => window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncLocalKey);
+  }, []);
+
+  const handleSaveKey = async () => {
+    const cleanKey = geminiKey.trim();
+    saveGeminiFreeKey(cleanKey);
+    if (cloudSyncEnabled && onSaveSharedGeminiKey) {
+      setSavingKey(true);
+      setKeySavedMsg('');
+      const res = await onSaveSharedGeminiKey(cleanKey);
+      setSavingKey(false);
+      if (res.ok) {
+        setKeySavedMsg(
+          cleanKey
+            ? '✅ Guardada en Firebase (activa en todos los dispositivos)'
+            : '✅ Eliminada de Firebase y de este dispositivo'
+        );
+      } else {
+        setKeySavedMsg(
+          `✅ Guardada en este dispositivo (Firebase: ${res.error || 'sin conexión'})`
+        );
+      }
+      return;
+    }
+    setKeySavedMsg(cleanKey ? '✅ Guardada en este dispositivo' : '✅ Clave eliminada');
+  };
 
   const handleSend = async (promptText?: string) => {
     const q = (promptText ?? input).trim();
@@ -178,15 +218,18 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               />
               <button
                 type="button"
-                onClick={() => {
-                  saveGeminiFreeKey(geminiKey);
-                  setKeySavedMsg('✅ Guardada');
-                }}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold"
+                disabled={savingKey}
+                onClick={handleSaveKey}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold"
               >
-                Guardar
+                {savingKey ? 'Guardando...' : 'Guardar'}
               </button>
             </div>
+            {cloudSyncEnabled && (
+              <p className="text-[10px] text-indigo-700">
+                Sincronizada con Firebase Firestore (<span className="font-mono">ambufleet_sync/ai_config</span>) para todo el equipo autenticado.
+              </p>
+            )}
             {keySavedMsg && (
               <p className="text-emerald-700 font-bold">{keySavedMsg}</p>
             )}

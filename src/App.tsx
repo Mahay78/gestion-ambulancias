@@ -81,7 +81,10 @@ import {
   saveVehicleDocFileToFirebase,
   fetchVehicleDocFileFromFirebase,
   uploadVehicleDocToStorage,
+  saveSharedGeminiApiKeyToFirebase,
+  subscribeSharedGeminiApiKey,
 } from './utils/firebaseSync';
+import { saveGeminiFreeKey } from './utils/aiAssistant';
 const UnitReportView = lazy(() =>
   import('./components/UnitReportView').then((m) => ({
     default: m.UnitReportView,
@@ -384,6 +387,7 @@ export function App() {
     }
 
     let unsubscribe: (() => void) | undefined;
+    let unsubscribeAiConfig: (() => void) | undefined;
     let cancelled = false;
 
     const startRealtime = async () => {
@@ -392,6 +396,14 @@ export function App() {
       const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
       await ensureFirebaseAuthSession(pid, key);
       if (cancelled) return;
+
+      unsubscribeAiConfig = subscribeSharedGeminiApiKey(
+        (remoteGeminiKey) => {
+          saveGeminiFreeKey(remoteGeminiKey);
+        },
+        pid,
+        key
+      );
 
       unsubscribe = subscribeFleetRealtime(
         (partial, updatedAt) => {
@@ -487,6 +499,7 @@ export function App() {
     return () => {
       cancelled = true;
       if (unsubscribe) unsubscribe();
+      if (unsubscribeAiConfig) unsubscribeAiConfig();
     };
   }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline]);
 
@@ -3882,6 +3895,15 @@ export function App() {
               preventiveSchedules,
               spareParts,
             }}
+            cloudSyncEnabled={cloudConfig.enabled}
+            onSaveSharedGeminiKey={(newKey) =>
+              saveSharedGeminiApiKeyToFirebase(
+                newKey,
+                currentRole,
+                cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
+                cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+              )
+            }
             onClose={() => setShowAiModal(false)}
           />
         </Suspense>

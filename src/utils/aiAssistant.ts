@@ -13,6 +13,7 @@ import { detectActiveWarranties } from './warrantyDetector';
 import { STORAGE_KEY } from './storage';
 
 const AI_API_KEY_STORAGE = `${STORAGE_KEY}_gemini_free_key`;
+export const GEMINI_KEY_UPDATED_EVENT = 'ambufleet:gemini-key-updated';
 
 export interface FleetContextData {
   ambulances: Ambulance[];
@@ -40,8 +41,8 @@ export const getSavedGeminiFreeKey = (): string => {
 };
 
 export const saveGeminiFreeKey = (key: string): void => {
+  const clean = key.trim();
   try {
-    const clean = key.trim();
     if (clean) {
       localStorage.setItem(AI_API_KEY_STORAGE, clean);
     } else {
@@ -49,6 +50,15 @@ export const saveGeminiFreeKey = (key: string): void => {
     }
   } catch {
     // ignorar
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(GEMINI_KEY_UPDATED_EVENT, { detail: { key: clean } })
+      );
+    } catch {
+      // ignorar
+    }
   }
 };
 
