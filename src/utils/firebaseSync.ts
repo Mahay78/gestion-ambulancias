@@ -1036,3 +1036,96 @@ export const subscribeClosedReports = (
     onReports(list);
   });
 };
+
+export const AI_CONFIG_DOC_ID = 'ai_config';
+
+export const extractGeminiApiKeyFromDoc = (
+  data?: Record<string, unknown> | null
+): string => {
+  if (!data || typeof data !== 'object') return '';
+  const candidates = [data.geminiApiKey, data.apiKey, data.key];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return '';
+};
+
+export const fetchSharedGeminiApiKey = async (
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; geminiApiKey?: string; exists?: boolean; error?: string }> => {
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    const snap = await getDoc(doc(db, 'ambufleet_sync', AI_CONFIG_DOC_ID));
+    if (!snap.exists()) {
+      return { ok: true, exists: false, geminiApiKey: '' };
+    }
+    return {
+      ok: true,
+      exists: true,
+      geminiApiKey: extractGeminiApiKeyFromDoc(
+        snap.data() as Record<string, unknown>
+      ),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudo leer la configuración de Gemini en Firebase.',
+    };
+  }
+};
+
+export const saveSharedGeminiApiKeyToFirebase = async (
+  geminiApiKey: string,
+  updatedByRole: string,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; error?: string }> => {
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    await setDoc(doc(db, 'ambufleet_sync', AI_CONFIG_DOC_ID), {
+      geminiApiKey: geminiApiKey.trim(),
+      updatedAt: new Date().toISOString(),
+      updatedByRole,
+      clientId: LOCAL_CLIENT_ID,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la API Key de Gemini en Firebase.',
+    };
+  }
+};
+
+export const subscribeSharedGeminiApiKey = (
+  onRemoteKey: (geminiApiKey: string) => void,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): (() => void) => {
+  const { db } = getFirebaseServices(projectId, apiKey);
+  const ref = doc(db, 'ambufleet_sync', AI_CONFIG_DOC_ID);
+
+  return onSnapshot(
+    ref,
+    (docSnap) => {
+      if (!docSnap.exists()) return;
+      const data = docSnap.data() as Record<string, unknown>;
+      onRemoteKey(extractGeminiApiKeyFromDoc(data));
+    },
+    () => {
+      // No interrumpir la app si todavía no hay permisos o documento ai_config
+    }
+  );
+};
+
