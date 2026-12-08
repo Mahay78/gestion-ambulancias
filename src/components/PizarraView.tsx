@@ -6,12 +6,23 @@ import {
   ExternalWorkshop,
   FleetChecklist,
   PreventiveSchedule,
+  SparePart,
   WorkOrder,
   WorkOrderPriority,
+  WorkOrderStatus,
 } from '../types';
 import { collectAllDocumentAlerts } from '../utils/expiryAlerts';
 import { getLocalDateString } from '../utils/dateUtils';
 import { detectActiveWarranties } from '../utils/warrantyDetector';
+import { shareWorkOrderViaWhatsApp } from '../utils/shareAndPrint';
+import {
+  PizarraPartDraft,
+  computeWorkshopSuggestionForItems,
+  getWorkOrderDaysOpen,
+  isWorkshopBulkSelectable,
+} from '../utils/pizarraWorkOrderHelpers';
+import { QuickSendToWorkshopModal } from './modals/QuickSendToWorkshopModal';
+import { QuickCloseWorkOrderModal } from './modals/QuickCloseWorkOrderModal';
 import {
   LayoutGrid,
   CheckCircle2,
@@ -25,6 +36,7 @@ import {
   FileWarning,
   CalendarClock,
   Package,
+  PackagePlus,
   Car,
   ClipboardCheck,
   Disc,
@@ -32,6 +44,11 @@ import {
   Printer,
   Check,
   ShieldAlert,
+  MessageCircle,
+  Sparkles,
+  Building2,
+  Clock,
+  X,
 } from 'lucide-react';
 
 export interface PizarraTodoItem {
@@ -287,11 +304,13 @@ interface PizarraViewProps {
   checklists: FleetChecklist[];
   preventiveSchedules: PreventiveSchedule[];
   workshops?: ExternalWorkshop[];
+  spareParts?: SparePart[];
   initialSelectedAmbulanceId?: string;
   onNavigateToUnitTab: (
     tab: 'fleet' | 'preventive' | 'checklist' | 'workorders',
     ambulanceId: string
   ) => void;
+  onNavigateToWorkOrder?: (woId: string, ambulanceId: string) => void;
   onUpdateBoardTasks: (ambulanceId: string, tasks: BoardTask[]) => void;
   onRestockFromPizarra?: (ambulanceId: string, partId: string) => void;
   onSendSelectedBreakdownsToWorkOrder?: (
@@ -299,14 +318,26 @@ interface PizarraViewProps {
     workshopId: string,
     selectedTodos: PizarraTodoItem[],
     priority: WorkOrderPriority,
-    initialStatus?: 'Asignada' | 'En taller'
-  ) => void;
+    initialStatus?: 'Asignada' | 'En taller',
+    options?: {
+      existingWorkOrderId?: string;
+      partsToAttach?: PizarraPartDraft[];
+    }
+  ) => { id: string; code: string; appended: boolean } | null | void;
+  onUpdateWorkOrderStatus?: (woId: string, status: WorkOrderStatus) => void;
+  onAddPartToWorkOrder?: (woId: string, partId: string, quantity: number) => void;
   onCloseChecklistReport?: (
     checklistId: string,
     resolution: string,
     markAmbulanceAvailable: boolean
   ) => void;
   onCloseWorkOrder?: (woId: string) => void;
+  onCloseWorkOrderWithDetails?: (
+    woId: string,
+    workshopReport: string,
+    warranty: string,
+    markAmbulanceAvailable: boolean
+  ) => void;
   closedReports?: ClosedReportRecord[];
 }
 
@@ -316,13 +347,18 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   checklists,
   preventiveSchedules,
   workshops = [],
+  spareParts = [],
   initialSelectedAmbulanceId,
   onNavigateToUnitTab,
+  onNavigateToWorkOrder,
   onUpdateBoardTasks,
   onRestockFromPizarra,
   onSendSelectedBreakdownsToWorkOrder,
+  onUpdateWorkOrderStatus,
+  onAddPartToWorkOrder,
   onCloseChecklistReport,
   onCloseWorkOrder,
+  onCloseWorkOrderWithDetails,
   closedReports = [],
 }) => {
   const today = getLocalDateString();
@@ -335,6 +371,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       setSelectedAmbId(initialSelectedAmbulanceId);
     }
   }, [initialSelectedAmbulanceId]);
+
   const [filterMode, setFilterMode] = useState<
     'Todas' | 'Críticas' | 'Con pendientes' | 'Con garantía' | 'En taller' | 'Al día'
   >('Todas');
@@ -346,10 +383,44 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     workshops[0]?.id || ''
   );
   const [woPriority, setWoPriority] = useState<WorkOrderPriority>('Alta');
+  const [manualOverrideWs, setManualOverrideWs] = useState<boolean>(false);
+  const [manualOverridePrio, setManualOverridePrio] = useState<boolean>(false);
+  const [targetWorkOrderMode, setTargetWorkOrderMode] = useState<'new' | string>('new');
   const [enterWorkshopNow, setEnterWorkshopNow] = useState<boolean>(false);
-  const [sentWoNotice, setSentWoNotice] = useState<string>('');
+  const [showPartsPicker, setShowPartsPicker] = useState<boolean>(false);
+  const [attachPartsDraft, setAttachPartsDraft] = useState<PizarraPartDraft[]>([]);
+  const [draftPartId, setDraftPartId] = useState<string>('');
+  const [draftPartQty, setDraftPartQty] = useState<number>(1);
+  const [sentWoNotice, setSentWoNotice] = useState<{
+    text: string;
+    woId?: string;
+    woCode?: string;
+  } | null>(null);
+  const [showQuickSendModal, setShowQuickSendModal] = useState<boolean>(false);
+  const [closingWo, setClosingWo] = useState<WorkOrder | null>(null);
+  const [inlinePartWoId, setInlinePartWoId] = useState<string | null>(null);
+  const [inlinePartId, setInlinePartId] = useState<string>('');
+  const [inlinePartQty, setInlinePartQty] = useState<number>(1);
   const [showClosedModal, setShowClosedModal] = useState<boolean>(false);
   const [closedSearch, setClosedSearch] = useState<string>('');
+
+  // Limpiar selección y borradores al cambiar de ambulancia
+  useEffect(() => {
+    setSelectedBreakdownIds({});
+    setManualOverrideWs(false);
+    setManualOverridePrio(false);
+    setTargetWorkOrderMode('new');
+    setShowPartsPicker(false);
+    setAttachPartsDraft([]);
+    setSentWoNotice(null);
+    setInlinePartWoId(null);
+    setShowQuickSendModal(false);
+  }, [selectedAmbId]);
+
+  const availableWarehouseParts = useMemo(
+    () => spareParts.filter((p) => p.stockQuantity > 0),
+    [spareParts]
+  );
 
   const unitSummaries = useMemo(() => {
     return ambulances.map((amb) => {
@@ -359,6 +430,9 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
         checklists,
         preventiveSchedules,
         today
+      );
+      const openWos = workOrders.filter(
+        (w) => w.ambulanceId === amb.id && w.status !== 'Cerrada'
       );
       const manualPending = (amb.boardTasks || []).filter((t) => !t.done);
       const criticalCount = autoTodos.filter(
@@ -371,6 +445,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       return {
         amb,
         autoTodos,
+        openWos,
         manualTasks: amb.boardTasks || [],
         criticalCount,
         totalPending,
@@ -392,6 +467,60 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     unitSummaries.find((u) => u.amb.id === selectedAmbId) ||
     filteredSummaries[0] ||
     unitSummaries[0];
+
+  const selectableBreakdowns = useMemo<PizarraTodoItem[]>(() => {
+    if (!activeUnit) return [];
+    const manualSelectable: PizarraTodoItem[] = activeUnit.manualTasks
+      .filter((t) => !t.done)
+      .map((t) => ({
+        id: `manual-${t.id}`,
+        category: 'Checklist / Parte',
+        urgency: 'warning',
+        title: t.text,
+        detail: `Nota manual de Pizarra (${t.createdAt})`,
+        targetTab: 'fleet',
+      }));
+    return [
+      ...activeUnit.autoTodos.filter((t) => t.category !== 'Orden Taller'),
+      ...manualSelectable,
+    ];
+  }, [activeUnit]);
+
+  const chosenBreakdowns = useMemo(
+    () => selectableBreakdowns.filter((t) => selectedBreakdownIds[t.id]),
+    [selectableBreakdowns, selectedBreakdownIds]
+  );
+
+  const selectionSuggestion = useMemo(() => {
+    if (!activeUnit || chosenBreakdowns.length === 0) return null;
+    return computeWorkshopSuggestionForItems(
+      chosenBreakdowns.map((t) => `${t.title} ${t.detail}`),
+      workshops,
+      activeUnit.amb.id,
+      activeUnit.amb.mileage,
+      workOrders
+    );
+  }, [activeUnit, chosenBreakdowns, workshops, workOrders]);
+
+  useEffect(() => {
+    if (chosenBreakdowns.length === 0) {
+      setManualOverrideWs(false);
+      setManualOverridePrio(false);
+      return;
+    }
+    if (!selectionSuggestion) return;
+    if (!manualOverrideWs && selectionSuggestion.workshopId) {
+      setTargetWorkshopId(selectionSuggestion.workshopId);
+    }
+    if (!manualOverridePrio) {
+      setWoPriority(selectionSuggestion.priority);
+    }
+  }, [
+    chosenBreakdowns.length,
+    selectionSuggestion,
+    manualOverrideWs,
+    manualOverridePrio,
+  ]);
 
   const handleAddManualTask = (e: React.FormEvent) => {
     e.preventDefault();
@@ -427,8 +556,33 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     );
   };
 
-  const renderCategoryIcon = (cat: PizarraTodoItem['category']) => {
-    switch (cat) {
+  const handleAddDraftPart = () => {
+    const pid = draftPartId || availableWarehouseParts[0]?.id;
+    if (!pid || draftPartQty <= 0) return;
+    const part = availableWarehouseParts.find((p) => p.id === pid);
+    if (!part) return;
+    setAttachPartsDraft((prev) => {
+      const existing = prev.find((d) => d.partId === pid);
+      if (existing) {
+        return prev.map((d) =>
+          d.partId === pid
+            ? {
+                ...d,
+                quantity: Math.min(part.stockQuantity, d.quantity + draftPartQty),
+              }
+            : d
+        );
+      }
+      return [
+        ...prev,
+        { partId: pid, quantity: Math.min(part.stockQuantity, draftPartQty) },
+      ];
+    });
+    setDraftPartQty(1);
+  };
+
+  const renderCategoryIcon = (item: PizarraTodoItem) => {
+    switch (item.category) {
       case 'Documento':
         return <FileWarning className="w-4 h-4 text-rose-600" />;
       case 'Orden Taller':
@@ -442,7 +596,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       case 'Carrocería':
         return <Car className="w-4 h-4 text-purple-600" />;
       case 'Neumáticos / Batería':
-        return activeUnit?.autoTodos.some((t) => t.id.startsWith('tire')) ? (
+        return item.id.startsWith('tire') ? (
           <Disc className="w-4 h-4 text-slate-700" />
         ) : (
           <BatteryCharging className="w-4 h-4 text-blue-600" />
@@ -521,8 +675,16 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Tablero / Pizarra de Unidades */}
         <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {filteredSummaries.map(({ amb, criticalCount, totalPending }) => {
+          {filteredSummaries.map(({ amb, openWos, criticalCount, totalPending }) => {
             const isSelected = activeUnit?.amb.id === amb.id;
+            const primaryOpenWo =
+              openWos.find((w) => w.status === 'En taller') || openWos[0];
+            const primaryWsName = primaryOpenWo
+              ? workshops.find((w) => w.id === primaryOpenWo.workshopId)?.name
+              : undefined;
+            const primaryDays = primaryOpenWo
+              ? getWorkOrderDaysOpen(primaryOpenWo, today)
+              : 0;
             return (
               <button
                 key={amb.id}
@@ -578,6 +740,17 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                   >
                     {amb.status}
                   </div>
+                  {primaryOpenWo && (
+                    <div
+                      className={`mt-1 text-[10px] font-bold truncate ${
+                        isSelected ? 'text-amber-300' : 'text-amber-700'
+                      }`}
+                      title={`${primaryOpenWo.code} • ${primaryWsName || 'Taller'} (${primaryDays}d)`}
+                    >
+                      🛠️ {primaryWsName || primaryOpenWo.code} •{' '}
+                      {primaryDays === 0 ? 'hoy' : `${primaryDays}d`}
+                    </div>
+                  )}
                 </div>
               </button>
             );
@@ -602,13 +775,24 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                   {activeUnit.amb.mileage.toLocaleString()} km
                 </p>
               </div>
-              <div className="text-right">
+              <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-slate-300">
                   Pendientes:{' '}
                   <strong className="text-white text-sm">
                     {activeUnit.totalPending}
                   </strong>
                 </span>
+                {onSendSelectedBreakdownsToWorkOrder && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickSendModal(true)}
+                    className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition"
+                    title="Crear o ampliar orden de taller en 1 paso"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    + Mandar a taller
+                  </button>
+                )}
               </div>
             </div>
 
@@ -657,7 +841,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                               : topWarranty.kmRemaining !== null
                               ? `${topWarranty.kmRemaining.toLocaleString()} km restantes`
                               : topWarranty.warrantyText}
-                            ). Revisa antes de abrir orden con coste.
+                            ). Revisa antes de abrir orden nueva.
                           </p>
                         </>
                       ) : (
@@ -675,288 +859,718 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                 );
               })()}
 
-              {/* Lista automática de cosas por hacer */}
-              <div className="space-y-2">
-                <h4 className="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">
-                  Cosas por hacer detectadas automáticamente ({activeUnit.autoTodos.length})
-                </h4>
-
-                {sentWoNotice && (
-                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-xs">{sentWoNotice}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSentWoNotice('');
+              {sentWoNotice && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-xs">{sentWoNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const woId = sentWoNotice.woId;
+                      setSentWoNotice(null);
+                      if (woId && onNavigateToWorkOrder) {
+                        onNavigateToWorkOrder(woId, activeUnit.amb.id);
+                      } else {
                         onNavigateToUnitTab('workorders', activeUnit.amb.id);
-                      }}
-                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
-                    >
-                      Ver en Órdenes Externas →
-                    </button>
-                  </div>
-                )}
+                      }
+                    }}
+                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                  >
+                    {sentWoNotice.woCode
+                      ? `Abrir ${sentWoNotice.woCode} →`
+                      : 'Ver en Órdenes Externas →'}
+                  </button>
+                </div>
+              )}
 
-                {(() => {
-                  const manualSelectable: PizarraTodoItem[] = activeUnit.manualTasks
-                    .filter((t) => !t.done)
-                    .map((t) => ({
-                      id: `manual-${t.id}`,
-                      category: 'Checklist / Parte',
-                      urgency: 'warning',
-                      title: t.text,
-                      detail: `Nota manual de Pizarra (${t.createdAt})`,
-                      targetTab: 'fleet',
-                    }));
-                  const selectableBreakdowns = [
-                    ...activeUnit.autoTodos.filter(
-                      (t) => t.category !== 'Orden Taller'
-                    ),
-                    ...manualSelectable,
-                  ];
-                  if (
-                    !onSendSelectedBreakdownsToWorkOrder ||
-                    selectableBreakdowns.length === 0
-                  ) {
-                    return null;
-                  }
-                  const chosen = selectableBreakdowns.filter(
-                    (t) => selectedBreakdownIds[t.id]
-                  );
-                  const allChecked =
-                    chosen.length === selectableBreakdowns.length;
+              {/* Órdenes de Taller Abiertas (gestión directa en 1 toque sin salir de Pizarra) */}
+              {activeUnit.openWos.length > 0 && (
+                <div className="space-y-2.5">
+                  <h4 className="font-extrabold text-amber-900 uppercase tracking-wide text-[11px] flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5 text-amber-600" />
+                    Órdenes de Taller Abiertas ({activeUnit.openWos.length})
+                  </h4>
+                  <div className="space-y-2.5">
+                    {activeUnit.openWos.map((wo) => {
+                      const ws = workshops.find((w) => w.id === wo.workshopId);
+                      const daysOpen = getWorkOrderDaysOpen(wo, today);
+                      const steps: WorkOrderStatus[] = [
+                        'Asignada',
+                        'En taller',
+                        'Reparada',
+                        'Cerrada',
+                      ];
+                      const currentStepIdx = Math.max(
+                        0,
+                        steps.indexOf(wo.status)
+                      );
+                      const isAddingPartHere = inlinePartWoId === wo.id;
 
-                  return (
-                    <div className="p-3 rounded-xl bg-blue-50/80 border border-blue-200 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-blue-900 flex items-center gap-1.5">
-                          <Wrench className="w-3.5 h-3.5 text-blue-600" />
-                          Enviar averías seleccionadas a Orden Externa ({chosen.length}/{selectableBreakdowns.length})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = { ...selectedBreakdownIds };
-                            selectableBreakdowns.forEach((t) => {
-                              next[t.id] = !allChecked;
-                            });
-                            setSelectedBreakdownIds(next);
-                          }}
-                          className="text-[11px] font-bold text-blue-700 hover:underline"
-                        >
-                          {allChecked ? 'Desmarcar todas' : 'Seleccionar todas'}
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={targetWorkshopId || workshops[0]?.id || ''}
-                          onChange={(e) => setTargetWorkshopId(e.target.value)}
-                          className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-xs font-semibold text-slate-800"
-                        >
-                          {workshops.map((ws) => (
-                            <option key={ws.id} value={ws.id}>
-                              {ws.name} ({ws.specialty})
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          value={woPriority}
-                          onChange={(e) =>
-                            setWoPriority(e.target.value as WorkOrderPriority)
-                          }
-                          className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-xs font-semibold text-slate-800"
-                        >
-                          <option value="Baja">Baja</option>
-                          <option value="Media">Media</option>
-                          <option value="Alta">Alta</option>
-                          <option value="Crítica (Urgente)">Crítica (Urgente)</option>
-                        </select>
-                        <label
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-[11px] font-bold text-slate-700 cursor-pointer"
-                          title="Marcar directamente como En taller (en lugar de Asignada)"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={enterWorkshopNow}
-                            onChange={(e) => setEnterWorkshopNow(e.target.checked)}
-                            className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
-                          />
-                          Ya en taller
-                        </label>
-                        <button
-                          type="button"
-                          disabled={chosen.length === 0}
-                          onClick={() => {
-                            const wsId =
-                              targetWorkshopId || workshops[0]?.id || '';
-                            onSendSelectedBreakdownsToWorkOrder(
-                              activeUnit.amb.id,
-                              wsId,
-                              chosen,
-                              woPriority,
-                              enterWorkshopNow ? 'En taller' : 'Asignada'
-                            );
-                            const next = { ...selectedBreakdownIds };
-                            chosen.forEach((t) => {
-                              delete next[t.id];
-                            });
-                            setSelectedBreakdownIds(next);
-                            setSentWoNotice(
-                              `✅ Creada Orden Externa con ${chosen.length} avería(s) para ${activeUnit.amb.code}.`
-                            );
-                          }}
-                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
-                        >
-                          <Wrench className="w-3.5 h-3.5" />
-                          Mandar a Taller ({chosen.length})
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {activeUnit.autoTodos.length === 0 ? (
-                  <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold flex items-center gap-2">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                    ¡Esta unidad no tiene documentos, averías, preventivos ni dotación pendiente!
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {activeUnit.autoTodos.map((item) => {
-                      const isSelectable =
-                        Boolean(onSendSelectedBreakdownsToWorkOrder) &&
-                        item.category !== 'Orden Taller';
-                      const isChecked = Boolean(selectedBreakdownIds[item.id]);
                       return (
-                      <div
-                        key={item.id}
-                        onClick={
-                          isSelectable
-                            ? () =>
-                                setSelectedBreakdownIds((prev) => ({
-                                  ...prev,
-                                  [item.id]: !prev[item.id],
-                                }))
-                            : undefined
-                        }
-                        className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                          isSelectable ? 'cursor-pointer' : ''
-                        } ${
-                          isChecked
-                            ? 'bg-blue-50 border-blue-400 ring-1 ring-blue-300'
-                            : item.urgency === 'critical'
-                            ? 'bg-rose-50 border-rose-200'
-                            : item.urgency === 'warning'
-                            ? 'bg-amber-50/70 border-amber-200'
-                            : 'bg-slate-50 border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          {isSelectable && (
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() =>
-                                setSelectedBreakdownIds((prev) => ({
-                                  ...prev,
-                                  [item.id]: !prev[item.id],
-                                }))
-                              }
-                              onClick={(e) => e.stopPropagation()}
-                              className="mt-1 w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
-                            />
-                          )}
-                          <div className="mt-0.5 shrink-0">
-                            {item.urgency === 'critical' ? (
-                              <AlertTriangle className="w-4 h-4 text-rose-600" />
-                            ) : (
-                              renderCategoryIcon(item.category)
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
-                              {item.category}
-                            </span>
-                            <p className="font-bold text-slate-900">
-                              {item.title}
-                            </p>
-                            {item.detail && (
-                              <p className="text-[11px] text-slate-600 truncate">
-                                {item.detail}
+                        <div
+                          key={wo.id}
+                          className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50/50 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[10px] font-extrabold">
+                                  {wo.code}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                    wo.priority === 'Crítica (Urgente)'
+                                      ? 'bg-rose-600 text-white'
+                                      : wo.priority === 'Alta'
+                                      ? 'bg-amber-500 text-white'
+                                      : 'bg-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {wo.priority}
+                                </span>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700">
+                                  <Building2 className="w-3 h-3 text-slate-500" />
+                                  {ws?.name || 'Taller externo'}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                    daysOpen >= 5
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-white border border-amber-200 text-amber-800'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  {daysOpen === 0
+                                    ? 'Hoy'
+                                    : `${daysOpen} día${daysOpen === 1 ? '' : 's'}`}
+                                </span>
+                              </div>
+                              <p className="font-extrabold text-slate-900 mt-1 text-xs">
+                                {wo.title}
                               </p>
-                            )}
+                            </div>
                           </div>
-                        </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {onRestockFromPizarra && item.id.startsWith('part-') && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRestockFromPizarra(
-                                  activeUnit.amb.id,
-                                  item.id.slice(5)
-                                );
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
-                              title="Marcar dotación como repuesta a bordo"
-                            >
-                              <Check className="w-3 h-3" /> Repuesta
-                            </button>
+                          {/* Repuestos ya entregados */}
+                          {wo.partsUsed.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {wo.partsUsed.map((p, idx) => (
+                                <span
+                                  key={`${p.partId}-${idx}`}
+                                  className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-700"
+                                >
+                                  📦 {p.partName} ×{p.quantity}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                          {onCloseChecklistReport && item.checklistId && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onCloseChecklistReport(
-                                  item.checklistId!,
-                                  `Resuelto desde Pizarra (${activeUnit.amb.code})`,
-                                  true
-                                );
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
-                              title="Resolver y cerrar parte directamente sin enviar a taller"
-                            >
-                              <Check className="w-3 h-3" /> Resolver
-                            </button>
-                          )}
-                          {onCloseWorkOrder &&
-                            item.category === 'Orden Taller' &&
-                            item.id.startsWith('wo-') && (
+
+                          {/* Barra de estado en 1 toque */}
+                          <div className="flex flex-wrap items-center gap-1">
+                            {steps.map((step, idx) => {
+                              const isCurrent = wo.status === step;
+                              const isPast = idx < currentStepIdx;
+                              return (
+                                <button
+                                  key={step}
+                                  type="button"
+                                  onClick={() => {
+                                    if (step === 'Cerrada') {
+                                      if (onCloseWorkOrderWithDetails) {
+                                        setClosingWo(wo);
+                                      } else if (onCloseWorkOrder) {
+                                        onCloseWorkOrder(wo.id);
+                                      }
+                                    } else if (
+                                      onUpdateWorkOrderStatus &&
+                                      !isCurrent
+                                    ) {
+                                      onUpdateWorkOrderStatus(wo.id, step);
+                                    }
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition ${
+                                    isCurrent
+                                      ? step === 'En taller'
+                                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                        : step === 'Reparada'
+                                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                        : 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                                      : step === 'Cerrada'
+                                      ? 'bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white border-emerald-300'
+                                      : isPast
+                                      ? 'bg-white/70 text-slate-500 border-slate-200 hover:bg-white'
+                                      : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:text-blue-700'
+                                  }`}
+                                >
+                                  {step === 'Cerrada' ? '✓ Cerrar' : step}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Fila de acciones rápidas de la orden */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-200/70">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {onAddPartToWorkOrder &&
+                                availableWarehouseParts.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setInlinePartWoId(
+                                        isAddingPartHere ? null : wo.id
+                                      );
+                                      setInlinePartId(
+                                        availableWarehouseParts[0]?.id || ''
+                                      );
+                                      setInlinePartQty(1);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 border border-slate-300 hover:border-emerald-400 text-slate-700 hover:text-emerald-800 text-[11px] font-bold flex items-center gap-1"
+                                  >
+                                    <PackagePlus className="w-3.5 h-3.5 text-emerald-600" />
+                                    + Repuesto
+                                  </button>
+                                )}
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onCloseWorkOrder(item.id.slice(3));
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
-                                title="Cerrar orden de taller y dejar unidad disponible"
+                                onClick={() =>
+                                  shareWorkOrderViaWhatsApp(
+                                    wo,
+                                    activeUnit.amb,
+                                    ws
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold flex items-center gap-1"
+                                title="Enviar estado o consulta por WhatsApp al taller"
                               >
-                                <Check className="w-3 h-3" /> Cerrar Orden
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                WhatsApp
                               </button>
-                            )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onNavigateToUnitTab(
-                                item.targetTab,
-                                activeUnit.amb.id
-                              );
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-[11px] flex items-center gap-1 shrink-0"
-                          >
-                            Ir <ArrowRight className="w-3 h-3" />
-                          </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onNavigateToWorkOrder) {
+                                  onNavigateToWorkOrder(wo.id, activeUnit.amb.id);
+                                } else {
+                                  onNavigateToUnitTab(
+                                    'workorders',
+                                    activeUnit.amb.id
+                                  );
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[11px] font-bold flex items-center gap-1"
+                            >
+                              Abrir OT <ArrowRight className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          {/* Selector rápido inline para entregar repuesto a esta orden */}
+                          {isAddingPartHere && onAddPartToWorkOrder && (
+                            <div className="p-2.5 rounded-xl bg-white border border-emerald-200 flex flex-wrap items-center gap-2">
+                              <select
+                                value={
+                                  inlinePartId ||
+                                  availableWarehouseParts[0]?.id ||
+                                  ''
+                                }
+                                onChange={(e) => setInlinePartId(e.target.value)}
+                                className="flex-1 min-w-[140px] px-2 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs"
+                              >
+                                {availableWarehouseParts.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} ({p.stockQuantity} disp.)
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                value={inlinePartQty}
+                                onChange={(e) =>
+                                  setInlinePartQty(
+                                    Math.max(1, Number(e.target.value) || 1)
+                                  )
+                                }
+                                className="w-14 px-2 py-1.5 rounded-lg border border-slate-300 text-center font-bold"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pid =
+                                    inlinePartId ||
+                                    availableWarehouseParts[0]?.id;
+                                  if (!pid) return;
+                                  onAddPartToWorkOrder(
+                                    wo.id,
+                                    pid,
+                                    inlinePartQty
+                                  );
+                                  setInlinePartWoId(null);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
+                              >
+                                Entregar
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      </div>
                       );
                     })}
                   </div>
-                )}
+                </div>
+              )}
+
+              {/* Lista automática de cosas por hacer (resto de pendientes) */}
+              <div className="space-y-2">
+                {(() => {
+                  const nonWoAutoTodos = activeUnit.autoTodos.filter(
+                    (t) => t.category !== 'Orden Taller'
+                  );
+                  const bulkWorkshopItems = selectableBreakdowns.filter((t) =>
+                    isWorkshopBulkSelectable(t.category)
+                  );
+                  const allBulkChecked =
+                    bulkWorkshopItems.length > 0 &&
+                    bulkWorkshopItems.every((t) => selectedBreakdownIds[t.id]);
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">
+                          Incidencias y alertas detectadas ({nonWoAutoTodos.length})
+                        </h4>
+                        {onSendSelectedBreakdownsToWorkOrder &&
+                          bulkWorkshopItems.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = { ...selectedBreakdownIds };
+                                bulkWorkshopItems.forEach((t) => {
+                                  next[t.id] = !allBulkChecked;
+                                });
+                                setSelectedBreakdownIds(next);
+                              }}
+                              className="text-[11px] font-bold text-blue-700 hover:underline"
+                            >
+                              {allBulkChecked
+                                ? 'Desmarcar averías'
+                                : `Seleccionar averías (${bulkWorkshopItems.length})`}
+                            </button>
+                          )}
+                      </div>
+
+                      {/* Barra contextual: solo aparece cuando hay al menos 1 ítem marcado */}
+                      {onSendSelectedBreakdownsToWorkOrder &&
+                        chosenBreakdowns.length > 0 && (
+                          <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-300 space-y-2.5 shadow-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-extrabold text-blue-950 flex items-center gap-1.5">
+                                <Wrench className="w-4 h-4 text-blue-600" />
+                                Enviar {chosenBreakdowns.length} seleccionada(s) a taller
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedBreakdownIds({});
+                                  setAttachPartsDraft([]);
+                                  setShowPartsPicker(false);
+                                }}
+                                className="text-[11px] font-bold text-slate-500 hover:text-slate-800 flex items-center gap-0.5"
+                              >
+                                <X className="w-3.5 h-3.5" /> Limpiar
+                              </button>
+                            </div>
+
+                            {selectionSuggestion && (
+                              <div
+                                className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex items-center gap-1.5 ${
+                                  selectionSuggestion.matchingWarranty
+                                    ? 'bg-amber-50 border-amber-300 text-amber-950 font-bold'
+                                    : 'bg-white/90 border-blue-200 text-indigo-900'
+                                }`}
+                              >
+                                {selectionSuggestion.matchingWarranty ? (
+                                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                ) : (
+                                  <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {selectionSuggestion.reason}
+                                  {selectionSuggestion.workshopName
+                                    ? ` → ${selectionSuggestion.workshopName}`
+                                    : ''}
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Si ya hay OT abiertas, permitir añadir a una en vez de duplicar */}
+                            {activeUnit.openWos.length > 0 && (
+                              <select
+                                value={targetWorkOrderMode}
+                                onChange={(e) =>
+                                  setTargetWorkOrderMode(e.target.value)
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white text-xs font-bold text-slate-800"
+                              >
+                                <option value="new">
+                                  ✨ Crear Orden de Taller nueva
+                                </option>
+                                {activeUnit.openWos.map((wo) => {
+                                  const wsName =
+                                    workshops.find((w) => w.id === wo.workshopId)
+                                      ?.name || 'Taller externo';
+                                  return (
+                                    <option key={wo.id} value={wo.id}>
+                                      ➕ Añadir a orden abierta {wo.code} ({wsName})
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {targetWorkOrderMode === 'new' && (
+                                <>
+                                  <select
+                                    value={
+                                      targetWorkshopId || workshops[0]?.id || ''
+                                    }
+                                    onChange={(e) => {
+                                      setTargetWorkshopId(e.target.value);
+                                      setManualOverrideWs(true);
+                                    }}
+                                    className="flex-1 min-w-[150px] px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-xs font-semibold text-slate-800"
+                                  >
+                                    {workshops.map((ws) => (
+                                      <option key={ws.id} value={ws.id}>
+                                        {ws.name} ({ws.specialty})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={woPriority}
+                                    onChange={(e) => {
+                                      setWoPriority(
+                                        e.target.value as WorkOrderPriority
+                                      );
+                                      setManualOverridePrio(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-xs font-semibold text-slate-800"
+                                  >
+                                    <option value="Baja">Baja</option>
+                                    <option value="Media">Media</option>
+                                    <option value="Alta">Alta</option>
+                                    <option value="Crítica (Urgente)">
+                                      Crítica (Urgente)
+                                    </option>
+                                  </select>
+                                </>
+                              )}
+                              <label
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-[11px] font-bold text-slate-700 cursor-pointer"
+                                title="Marcar directamente como En taller"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={enterWorkshopNow}
+                                  onChange={(e) =>
+                                    setEnterWorkshopNow(e.target.checked)
+                                  }
+                                  className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                                />
+                                Ya en taller
+                              </label>
+                              {availableWarehouseParts.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShowPartsPicker((prev) => !prev)
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
+                                    showPartsPicker || attachPartsDraft.length > 0
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                      : 'bg-white border-blue-200 text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <PackagePlus className="w-3.5 h-3.5 text-emerald-600" />
+                                  Repuestos
+                                  {attachPartsDraft.length > 0
+                                    ? ` (${attachPartsDraft.length})`
+                                    : ''}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const wsId =
+                                    targetWorkshopId || workshops[0]?.id || '';
+                                  const result =
+                                    onSendSelectedBreakdownsToWorkOrder(
+                                      activeUnit.amb.id,
+                                      wsId,
+                                      chosenBreakdowns,
+                                      woPriority,
+                                      enterWorkshopNow
+                                        ? 'En taller'
+                                        : 'Asignada',
+                                      {
+                                        existingWorkOrderId:
+                                          targetWorkOrderMode === 'new'
+                                            ? undefined
+                                            : targetWorkOrderMode,
+                                        partsToAttach: attachPartsDraft,
+                                      }
+                                    );
+                                  const next = { ...selectedBreakdownIds };
+                                  chosenBreakdowns.forEach((t) => {
+                                    delete next[t.id];
+                                  });
+                                  setSelectedBreakdownIds(next);
+                                  setAttachPartsDraft([]);
+                                  setShowPartsPicker(false);
+                                  setTargetWorkOrderMode('new');
+                                  const code =
+                                    result && typeof result === 'object'
+                                      ? result.code
+                                      : undefined;
+                                  const id =
+                                    result && typeof result === 'object'
+                                      ? result.id
+                                      : undefined;
+                                  const appended =
+                                    result && typeof result === 'object'
+                                      ? result.appended
+                                      : false;
+                                  setSentWoNotice({
+                                    text: appended
+                                      ? `✅ Añadidas ${chosenBreakdowns.length} incidencia(s) a ${code || 'la orden abierta'}.`
+                                      : `✅ Creada ${code || 'Orden Externa'} con ${chosenBreakdowns.length} incidencia(s) para ${activeUnit.amb.code}.`,
+                                    woId: id,
+                                    woCode: code,
+                                  });
+                                }}
+                                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition ml-auto"
+                              >
+                                <Wrench className="w-3.5 h-3.5" />
+                                {targetWorkOrderMode === 'new'
+                                  ? `Mandar a Taller (${chosenBreakdowns.length})`
+                                  : `Añadir a OT (${chosenBreakdowns.length})`}
+                              </button>
+                            </div>
+
+                            {showPartsPicker &&
+                              availableWarehouseParts.length > 0 && (
+                                <div className="p-2.5 rounded-xl bg-white border border-emerald-200 space-y-2">
+                                  <div className="flex items-center gap-2">
+                                    <select
+                                      value={
+                                        draftPartId ||
+                                        availableWarehouseParts[0]?.id ||
+                                        ''
+                                      }
+                                      onChange={(e) =>
+                                        setDraftPartId(e.target.value)
+                                      }
+                                      className="flex-1 min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs"
+                                    >
+                                      {availableWarehouseParts.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.name} ({p.stockQuantity} disp.)
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={20}
+                                      value={draftPartQty}
+                                      onChange={(e) =>
+                                        setDraftPartQty(
+                                          Math.max(1, Number(e.target.value) || 1)
+                                        )
+                                      }
+                                      className="w-14 px-2 py-1.5 rounded-lg border border-slate-300 text-center font-bold"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={handleAddDraftPart}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shrink-0"
+                                    >
+                                      + Añadir
+                                    </button>
+                                  </div>
+                                  {attachPartsDraft.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {attachPartsDraft.map((d) => {
+                                        const part = spareParts.find(
+                                          (p) => p.id === d.partId
+                                        );
+                                        return (
+                                          <span
+                                            key={d.partId}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold text-[11px]"
+                                          >
+                                            📦 {part?.name || d.partId} ×{d.quantity}
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setAttachPartsDraft((prev) =>
+                                                  prev.filter(
+                                                    (x) => x.partId !== d.partId
+                                                  )
+                                                )
+                                              }
+                                              className="hover:text-rose-600"
+                                            >
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          </span>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                          </div>
+                        )}
+
+                      {nonWoAutoTodos.length === 0 &&
+                      activeUnit.openWos.length === 0 ? (
+                        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold flex items-center gap-2">
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                          ¡Esta unidad no tiene documentos, averías, preventivos ni dotación pendiente!
+                        </div>
+                      ) : nonWoAutoTodos.length === 0 ? (
+                        <p className="text-[11px] text-slate-500 italic">
+                          Sin otras incidencias fuera de las órdenes de taller abiertas.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {nonWoAutoTodos.map((item) => {
+                            const isSelectable = Boolean(
+                              onSendSelectedBreakdownsToWorkOrder
+                            );
+                            const isChecked = Boolean(
+                              selectedBreakdownIds[item.id]
+                            );
+                            return (
+                              <div
+                                key={item.id}
+                                onClick={
+                                  isSelectable
+                                    ? () =>
+                                        setSelectedBreakdownIds((prev) => ({
+                                          ...prev,
+                                          [item.id]: !prev[item.id],
+                                        }))
+                                    : undefined
+                                }
+                                className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                                  isSelectable ? 'cursor-pointer' : ''
+                                } ${
+                                  isChecked
+                                    ? 'bg-blue-50 border-blue-400 ring-1 ring-blue-300'
+                                    : item.urgency === 'critical'
+                                    ? 'bg-rose-50 border-rose-200'
+                                    : item.urgency === 'warning'
+                                    ? 'bg-amber-50/70 border-amber-200'
+                                    : 'bg-slate-50 border-slate-200'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  {isSelectable && (
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() =>
+                                        setSelectedBreakdownIds((prev) => ({
+                                          ...prev,
+                                          [item.id]: !prev[item.id],
+                                        }))
+                                      }
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="mt-1 w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+                                    />
+                                  )}
+                                  <div className="mt-0.5 shrink-0">
+                                    {item.urgency === 'critical' ? (
+                                      <AlertTriangle className="w-4 h-4 text-rose-600" />
+                                    ) : (
+                                      renderCategoryIcon(item)
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                                      {item.category}
+                                    </span>
+                                    <p className="font-bold text-slate-900">
+                                      {item.title}
+                                    </p>
+                                    {item.detail && (
+                                      <p className="text-[11px] text-slate-600 truncate">
+                                        {item.detail}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {onRestockFromPizarra &&
+                                    item.id.startsWith('part-') && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onRestockFromPizarra(
+                                            activeUnit.amb.id,
+                                            item.id.slice(5)
+                                          );
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
+                                        title="Marcar dotación como repuesta a bordo"
+                                      >
+                                        <Check className="w-3 h-3" /> Repuesta
+                                      </button>
+                                    )}
+                                  {onCloseChecklistReport && item.checklistId && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onCloseChecklistReport(
+                                          item.checklistId!,
+                                          `Resuelto desde Pizarra (${activeUnit.amb.code})`,
+                                          true
+                                        );
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
+                                      title="Resolver y cerrar parte directamente sin enviar a taller"
+                                    >
+                                      <Check className="w-3 h-3" /> Resolver
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onNavigateToUnitTab(
+                                        item.targetTab,
+                                        activeUnit.amb.id
+                                      );
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-[11px] flex items-center gap-1 shrink-0"
+                                  >
+                                    Ir <ArrowRight className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Notas / Tareas manuales de la Pizarra */}
@@ -1128,6 +1742,89 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {showQuickSendModal && activeUnit && onSendSelectedBreakdownsToWorkOrder && (
+        <QuickSendToWorkshopModal
+          ambulance={activeUnit.amb}
+          workshops={workshops}
+          workOrders={workOrders}
+          openWorkOrders={activeUnit.openWos}
+          spareParts={spareParts}
+          onClose={() => setShowQuickSendModal(false)}
+          onSubmit={({
+            title,
+            workshopId,
+            priority,
+            initialStatus,
+            existingWorkOrderId,
+            partsToAttach,
+          }) => {
+            const syntheticItem: PizarraTodoItem = {
+              id: `quick-${Date.now()}`,
+              category: 'Checklist / Parte',
+              urgency:
+                priority === 'Crítica (Urgente)' ? 'critical' : 'warning',
+              title,
+              detail: `Alta directa desde Pizarra (${today})`,
+              targetTab: 'workorders',
+            };
+            const result = onSendSelectedBreakdownsToWorkOrder(
+              activeUnit.amb.id,
+              workshopId,
+              [syntheticItem],
+              priority,
+              initialStatus,
+              { existingWorkOrderId, partsToAttach }
+            );
+            setShowQuickSendModal(false);
+            const code =
+              result && typeof result === 'object' ? result.code : undefined;
+            const id =
+              result && typeof result === 'object' ? result.id : undefined;
+            const appended =
+              result && typeof result === 'object' ? result.appended : false;
+            setSentWoNotice({
+              text: appended
+                ? `✅ Incidencia añadida a ${code || 'la orden abierta'} (${activeUnit.amb.code}).`
+                : `✅ Creada ${code || 'Orden Externa'} para ${activeUnit.amb.code}.`,
+              woId: id,
+              woCode: code,
+            });
+          }}
+        />
+      )}
+
+      {closingWo && activeUnit && (
+        <QuickCloseWorkOrderModal
+          workOrder={closingWo}
+          ambulance={activeUnit.amb}
+          workshop={workshops.find((w) => w.id === closingWo.workshopId)}
+          onClose={() => setClosingWo(null)}
+          onConfirmClose={({
+            workshopReport,
+            warranty,
+            markAmbulanceAvailable,
+          }) => {
+            if (onCloseWorkOrderWithDetails) {
+              onCloseWorkOrderWithDetails(
+                closingWo.id,
+                workshopReport,
+                warranty,
+                markAmbulanceAvailable
+              );
+            } else if (onCloseWorkOrder) {
+              onCloseWorkOrder(closingWo.id);
+            }
+            setSentWoNotice({
+              text: `✅ Cerrada ${closingWo.code} (${activeUnit.amb.code})${
+                markAmbulanceAvailable ? ' • Unidad Disponible' : ''
+              }.`,
+              woId: closingWo.id,
+              woCode: closingWo.code,
+            });
+            setClosingWo(null);
+          }}
+        />
       )}
     </div>
   );

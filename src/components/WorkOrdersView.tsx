@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Ambulance,
   ExternalWorkshop,
@@ -40,6 +40,7 @@ interface WorkOrdersViewProps {
   workshops: ExternalWorkshop[];
   workOrders: WorkOrder[];
   spareParts: SparePart[];
+  initialSelectedWoId?: string;
   onCreateWorkOrder: (wo: Omit<WorkOrder, 'id' | 'code'>) => void;
   onUpdateWorkOrderStatus: (woId: string, status: WorkOrderStatus) => void;
   onAddPartToWorkOrder: (woId: string, partId: string, quantity: number) => void;
@@ -91,6 +92,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   workshops,
   workOrders,
   spareParts,
+  initialSelectedWoId,
   onCreateWorkOrder,
   onUpdateWorkOrderStatus,
   onAddPartToWorkOrder,
@@ -99,9 +101,16 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   onUpdateWorkOrderSignatureAndPhotos,
 }) => {
   const [selectedWoId, setSelectedWoId] = useState<string>(
-    workOrders[0]?.id || ''
+    initialSelectedWoId || workOrders[0]?.id || ''
   );
   const [filterStatus, setFilterStatus] = useState<string>('Todas');
+
+  useEffect(() => {
+    if (initialSelectedWoId) {
+      setSelectedWoId(initialSelectedWoId);
+      setFilterStatus('Todas');
+    }
+  }, [initialSelectedWoId]);
   const [showNewModal, setShowNewModal] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
   const [showPartsDeliveryModal, setShowPartsDeliveryModal] = useState(false);

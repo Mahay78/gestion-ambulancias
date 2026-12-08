@@ -175,6 +175,10 @@ import { AlertCenterModal, buildUnifiedAlerts } from './components/AlertCenterMo
 import { AuditLogModal } from './components/AuditLogModal';
 import { HelpAndOnboardingModal } from './components/HelpAndOnboardingModal';
 import { PizarraView, PizarraTodoItem, collectUnitTodos } from './components/PizarraView';
+import {
+  PizarraPartDraft,
+  appendItemsToWorkOrderDescription,
+} from './utils/pizarraWorkOrderHelpers';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { ManagerPinModal } from './components/modals/ManagerPinModal';
 import { BackupAndSyncModal } from './components/modals/BackupAndSyncModal';
@@ -228,6 +232,7 @@ export function App() {
   const [isSyncingFirebase, setIsSyncingFirebase] = useState<boolean>(false);
   const [realtimeLive, setRealtimeLive] = useState<boolean>(false);
   const [qrSelectedAmbId, setQrSelectedAmbId] = useState<string | undefined>(undefined);
+  const [focusedWorkOrderId, setFocusedWorkOrderId] = useState<string | undefined>(undefined);
   const [showPinModal, setShowPinModal] = useState<boolean>(false);
   const [useFirebaseEmailLogin, setUseFirebaseEmailLogin] = useState<boolean>(true);
   const [firebaseEmail, setFirebaseEmail] = useState<string>('');
@@ -1540,9 +1545,13 @@ export function App() {
     workshopId: string,
     selectedTodos: PizarraTodoItem[],
     priority: WorkOrder['priority'],
-    initialStatus: 'Asignada' | 'En taller' = 'Asignada'
-  ) => {
-    if (selectedTodos.length === 0) return;
+    initialStatus: 'Asignada' | 'En taller' = 'Asignada',
+    options?: {
+      existingWorkOrderId?: string;
+      partsToAttach?: PizarraPartDraft[];
+    }
+  ): { id: string; code: string; appended: boolean } | null => {
+    if (selectedTodos.length === 0) return null;
     const amb = ambulances.find((a) => a.id === ambulanceId);
     const today = getLocalDateString();
     const firstChecklistId = selectedTodos[0].checklistId;
@@ -1553,42 +1562,136 @@ export function App() {
       .filter((c) => selectedTodos.some((t) => t.checklistId === c.id))
       .flatMap((c) => c.photos || []);
 
-    const titles = selectedTodos.map((t) => t.title.replace(/^(Avería|Observación):\s*/i, ''));
-    const newWo: WorkOrder = {
-      id: `wo-${Date.now()}`,
-      code: getNextWorkOrderCode(workOrders),
-      ambulanceId,
-      workshopId: workshopId || workshops[0]?.id || 'ws-1',
-      type: 'Incidencia / Checklist',
-      priority,
-      status: initialStatus,
-      title:
-        titles.length === 1
-          ? titles[0]
-          : `${titles[0]} (+${titles.length - 1} más)`,
-      description: selectedTodos
-        .map((t, i) => `${i + 1}. ${t.title}${t.detail ? ` (${t.detail})` : ''}`)
-        .join('\n'),
-      reportedBy: firstChecklist?.inspectorName || `${currentRole} de Flota (Pizarra)`,
-      createdAt: today,
-      entryDate: today,
-      mileageAtEntry: amb?.mileage || 0,
-      partsUsed: [],
-      workshopReport: '',
-      warranty: 'Pendiente de confirmar por taller',
-      sourceChecklistId: firstChecklistId,
-      photos: sourcePhotos,
-    };
+    const existingWo = options?.existingWorkOrderId
+      ? workOrders.find(
+          (w) =>
+            w.id === options.existingWorkOrderId &&
+            w.ambulanceId === ambulanceId &&
+            w.status !== 'Cerrada'
+        )
+      : undefined;
 
-    setWorkOrders((prev) => [newWo, ...prev]);
-    if (initialStatus === 'En taller') {
-      handleUpdateAmbulanceStatus(ambulanceId, 'En taller');
+    const targetWoId = existingWo ? existingWo.id : `wo-${Date.now()}`;
+    const targetWoCode = existingWo
+      ? existingWo.code
+      : getNextWorkOrderCode(workOrders);
+    const resolvedWorkshopId =
+      existingWo?.workshopId || workshopId || workshops[0]?.id || 'ws-1';
+    const ws = workshops.find((w) => w.id === resolvedWorkshopId);
+
+    // Descontar y preparar repuestos adjuntos del almacén (si se seleccionaron)
+    const attachedParts: WorkOrder['partsUsed'] = [];
+    const stockDeductions = new Map<string, number>();
+    for (const draft of options?.partsToAttach || []) {
+      if (!draft.partId || draft.quantity <= 0) continue;
+      const part = spareParts.find((p) => p.id === draft.partId);
+      if (!part) continue;
+      const alreadyReserved = stockDeductions.get(part.id) || 0;
+      const available = Math.max(0, part.stockQuantity - alreadyReserved);
+      const qtyToUse = Math.min(draft.quantity, available);
+      if (qtyToUse <= 0) continue;
+      stockDeductions.set(part.id, alreadyReserved + qtyToUse);
+      attachedParts.push({
+        partId: part.id,
+        partName: part.name,
+        sku: part.sku,
+        quantity: qtyToUse,
+        deductedFromStock: true,
+      });
+      recordStockMovement(
+        part,
+        'Salida a reparación',
+        -qtyToUse,
+        `${amb?.code || ''} (${amb?.plate || ''}) • ${targetWoCode} (${
+          ws?.name || 'Taller Externo'
+        })`,
+        `${currentRole} de Flota`
+      );
     }
-    logAudit(
-      'Orden desde Pizarra',
-      `${newWo.code}${amb ? ` • ${amb.code}` : ''}`,
-      newWo.title
-    );
+
+    if (stockDeductions.size > 0) {
+      setSpareParts((prev) =>
+        prev.map((p) => {
+          const dec = stockDeductions.get(p.id);
+          return dec
+            ? { ...p, stockQuantity: Math.max(0, p.stockQuantity - dec) }
+            : p;
+        })
+      );
+    }
+
+    if (existingWo) {
+      const nextStatus: WorkOrderStatus =
+        initialStatus === 'En taller' ? 'En taller' : existingWo.status;
+      setWorkOrders((prev) =>
+        prev.map((w) =>
+          w.id === existingWo.id
+            ? {
+                ...w,
+                status: nextStatus,
+                description: appendItemsToWorkOrderDescription(
+                  w.description,
+                  selectedTodos.map((t) => ({ title: t.title, detail: t.detail })),
+                  today
+                ),
+                partsUsed: [...w.partsUsed, ...attachedParts],
+                photos: Array.from(new Set([...(w.photos || []), ...sourcePhotos])),
+                updatedAt: new Date().toISOString(),
+              }
+            : w
+        )
+      );
+      if (nextStatus === 'En taller') {
+        handleUpdateAmbulanceStatus(ambulanceId, 'En taller');
+      }
+      logAudit(
+        'Añadido a orden desde Pizarra',
+        `${existingWo.code}${amb ? ` • ${amb.code}` : ''}`,
+        `${selectedTodos.length} incidencia(s)${
+          attachedParts.length > 0 ? ` + ${attachedParts.length} repuesto(s)` : ''
+        }`
+      );
+    } else {
+      const titles = selectedTodos.map((t) =>
+        t.title.replace(/^(Avería|Observación):\s*/i, '')
+      );
+      const newWo: WorkOrder = {
+        id: targetWoId,
+        code: targetWoCode,
+        ambulanceId,
+        workshopId: resolvedWorkshopId,
+        type: 'Incidencia / Checklist',
+        priority,
+        status: initialStatus,
+        title:
+          titles.length === 1
+            ? titles[0]
+            : `${titles[0]} (+${titles.length - 1} más)`,
+        description: selectedTodos
+          .map((t, i) => `${i + 1}. ${t.title}${t.detail ? ` (${t.detail})` : ''}`)
+          .join('\n'),
+        reportedBy:
+          firstChecklist?.inspectorName || `${currentRole} de Flota (Pizarra)`,
+        createdAt: today,
+        entryDate: today,
+        mileageAtEntry: amb?.mileage || 0,
+        partsUsed: attachedParts,
+        workshopReport: '',
+        warranty: 'Pendiente de confirmar por taller',
+        sourceChecklistId: firstChecklistId,
+        photos: sourcePhotos,
+      };
+
+      setWorkOrders((prev) => [newWo, ...prev]);
+      if (initialStatus === 'En taller') {
+        handleUpdateAmbulanceStatus(ambulanceId, 'En taller');
+      }
+      logAudit(
+        'Orden desde Pizarra',
+        `${newWo.code}${amb ? ` • ${amb.code}` : ''}`,
+        newWo.title
+      );
+    }
 
     const manualTaskIds = selectedTodos
       .filter((t) => t.id.startsWith('manual-'))
@@ -1633,10 +1736,114 @@ export function App() {
           workshopStatus: allSent
             ? 'Orden Externa Creada'
             : chk.workshopStatus,
-          linkedWorkOrderId: newWo.id,
+          linkedWorkOrderId: targetWoId,
         };
       })
     );
+
+    return { id: targetWoId, code: targetWoCode, appended: Boolean(existingWo) };
+  };
+
+  const handleCloseWorkOrderFromPizarra = (
+    woId: string,
+    workshopReport: string,
+    warranty: string,
+    markAmbulanceAvailable: boolean
+  ) => {
+    const wo = workOrders.find((w) => w.id === woId);
+    if (!wo) return;
+    const today = getLocalDateString();
+    const cleanReport = workshopReport.trim();
+    const cleanWarranty = warranty.trim() || wo.warranty || 'Estándar taller';
+
+    logAudit(
+      'Cierre orden desde Pizarra',
+      wo.code,
+      cleanReport || 'Cerrada desde Pizarra'
+    );
+
+    setWorkOrders((prev) =>
+      prev.map((w) =>
+        w.id === woId
+          ? {
+              ...w,
+              status: 'Cerrada',
+              workshopReport: cleanReport || w.workshopReport,
+              warranty: cleanWarranty,
+              exitDate: w.exitDate || today,
+              completedAt: today,
+              updatedAt: new Date().toISOString(),
+            }
+          : w
+      )
+    );
+
+    if (markAmbulanceAvailable) {
+      const hasOtherInShop = workOrders.some(
+        (other) =>
+          other.id !== woId &&
+          other.ambulanceId === wo.ambulanceId &&
+          other.status === 'En taller'
+      );
+      setAmbulances((prev) =>
+        prev.map((a) =>
+          a.id === wo.ambulanceId
+            ? {
+                ...a,
+                status: hasOtherInShop ? 'En taller' : 'Disponible',
+                lastServiceDate: today,
+                lastServiceMileage: a.mileage,
+              }
+            : a
+        )
+      );
+    }
+
+    if (wo.sourceChecklistId) {
+      const chk = checklists.find((c) => c.id === wo.sourceChecklistId);
+      if (chk && chk.workshopStatus !== 'Cerrada / Resuelta') {
+        const resolutionText =
+          cleanReport || wo.workshopReport?.trim() || `Cerrada vía orden ${wo.code}`;
+        const closedBy = `${currentRole} de Flota`;
+        setChecklists((prev) =>
+          prev.map((c) =>
+            c.id === chk.id
+              ? {
+                  ...c,
+                  workshopStatus: 'Cerrada / Resuelta',
+                  closedAt: today,
+                  closedBy,
+                  closingResolution: resolutionText,
+                }
+              : c
+          )
+        );
+        const amb = ambulances.find((a) => a.id === chk.ambulanceId);
+        const ws = workshops.find((w) => w.id === wo.workshopId);
+        persistClosedReport({
+          id: `closed-${chk.id}`,
+          checklistId: chk.id,
+          ambulanceId: chk.ambulanceId,
+          ambulanceCode: amb?.code || '?',
+          plate: amb?.plate || '',
+          reportDate: chk.date,
+          closedAt: today,
+          closedAtIso: new Date().toISOString(),
+          reporterName: chk.inspectorName,
+          closedBy,
+          mileage: chk.mileageAtInspection,
+          urgency: chk.overallUrgency,
+          summary: chk.generalObservations,
+          anomalies: chk.items
+            .filter((i) => i.status !== 'OK')
+            .map((i) => `${i.label}: ${i.comment || i.status}`),
+          resolution: resolutionText,
+          closureType: 'Orden de Taller',
+          linkedWorkOrderCode: wo.code,
+          workshopName: ws?.name,
+        });
+      }
+    }
   };
 
   // --- Handlers Mantenimiento Preventivo ---
@@ -3549,6 +3756,7 @@ export function App() {
             checklists={checklists}
             preventiveSchedules={preventiveSchedules}
             workshops={workshops}
+            spareParts={spareParts}
             initialSelectedAmbulanceId={qrSelectedAmbId}
             onNavigateToUnitTab={(tab, ambId) => {
               setQrSelectedAmbId(ambId);
@@ -3569,15 +3777,29 @@ export function App() {
                 setActiveTab(tab);
               }
             }}
+            onNavigateToWorkOrder={(woId, ambId) => {
+              setQrSelectedAmbId(ambId);
+              setFocusedWorkOrderId(woId);
+              if (currentRole === 'Operador') {
+                setActiveTab('fleet');
+                setFleetSubTab('vehicles');
+              } else {
+                setOrdersSubTab('orders');
+                setActiveTab('workorders');
+              }
+            }}
             onUpdateBoardTasks={handleUpdateBoardTasks}
             onRestockFromPizarra={handleRestockVehiclePart}
             onSendSelectedBreakdownsToWorkOrder={
               handleSendSelectedBreakdownsToWorkOrder
             }
+            onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
+            onAddPartToWorkOrder={handleAddPartToWorkOrder}
             onCloseChecklistReport={handleCloseChecklistReport}
             onCloseWorkOrder={(woId) =>
               handleUpdateWorkOrderStatus(woId, 'Cerrada')
             }
+            onCloseWorkOrderWithDetails={handleCloseWorkOrderFromPizarra}
             closedReports={closedReports}
           />
         )}
@@ -3727,6 +3949,7 @@ export function App() {
                 workshops={workshops}
                 workOrders={workOrders}
                 spareParts={spareParts}
+                initialSelectedWoId={focusedWorkOrderId}
                 onCreateWorkOrder={handleCreateWorkOrder}
                 onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
                 onAddPartToWorkOrder={handleAddPartToWorkOrder}
