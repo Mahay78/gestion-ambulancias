@@ -17,9 +17,14 @@ on:
   workflow_dispatch:
     inputs:
       deploy_rules:
-        description: "Desplegar también reglas de Firestore y Storage"
+        description: "Desplegar también reglas de Firestore"
         required: false
         default: true
+        type: boolean
+      deploy_storage:
+        description: "Desplegar también reglas de Firebase Storage (requiere Storage habilitado)"
+        required: false
+        default: false
         type: boolean
 
 permissions:
@@ -75,11 +80,14 @@ jobs:
       - name: Deploy to Firebase (Hosting + Rules)
         env:
           DEPLOY_RULES: ${{ inputs.deploy_rules != false }}
+          DEPLOY_STORAGE: ${{ inputs.deploy_storage == true }}
         run: |
+          TARGETS="hosting"
           if [ "$DEPLOY_RULES" = "true" ]; then
-            TARGETS="hosting,firestore:rules,storage"
-          else
-            TARGETS="hosting"
+            TARGETS="$TARGETS,firestore:rules"
+          fi
+          if [ "$DEPLOY_STORAGE" = "true" ]; then
+            TARGETS="$TARGETS,storage"
           fi
           echo "Desplegando en gestion-ambulancias-flota: $TARGETS"
           npx --yes firebase-tools@13 deploy \
