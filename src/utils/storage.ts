@@ -25,11 +25,9 @@ export interface StorageUsageStats {
 
 export interface CloudSyncConfig {
   enabled: boolean;
-  provider: 'firebase' | 'supabase';
+  provider: 'firebase';
   firebaseProjectId: string;
   firebaseApiKey: string;
-  supabaseUrl: string;
-  supabaseAnonKey: string;
   lastSyncedAt?: string;
 }
 
@@ -154,20 +152,16 @@ export const loadAutoBackupSnapshotAsync = async <T,>(): Promise<AutoBackupSnaps
 };
 
 export const getCloudSyncConfig = (): CloudSyncConfig => {
-  const envUrl = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPABASE_URL || '';
-  const envKey = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPABASE_ANON_KEY || '';
   const saved = safeLoadFromStorage<Partial<CloudSyncConfig>>(
     `${STORAGE_KEY}_cloud_sync`,
     {}
   );
   return {
     enabled: saved.enabled ?? true,
-    provider: saved.provider || 'firebase',
+    provider: 'firebase',
     firebaseProjectId: saved.firebaseProjectId || 'gestion-ambulancias-flota',
     firebaseApiKey:
       saved.firebaseApiKey || 'AIzaSyCULiQnlrBZqqcB7D_WrA9LyayoHZMh9zU',
-    supabaseUrl: saved.supabaseUrl || envUrl,
-    supabaseAnonKey: saved.supabaseAnonKey || envKey,
     lastSyncedAt: saved.lastSyncedAt,
   };
 };

@@ -1,26 +1,42 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isStaff() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
     match /ambufleet_sync/{docId} {
-      allow read, write: if true;
+      allow read, write: if isStaff();
     }
+
     match /ambufleet_public/{docId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow write: if isStaff();
     }
+
     match /ambufleet_unit_reports/{reportId} {
       allow create: if request.resource.data.status == 'pending'
                     && request.resource.data.plate is string
-                    && request.resource.data.plate.size() > 0
+                    && request.resource.data.plate.size() >= 4
+                    && request.resource.data.plate.size() <= 20
                     && request.resource.data.description is string
-                    && request.resource.data.description.size() > 0;
-      allow read, update: if true;
+                    && request.resource.data.description.size() > 0
+                    && request.resource.data.description.size() <= 2000
+                    && (!('photos' in request.resource.data)
+                        || (request.resource.data.photos is list
+                            && request.resource.data.photos.size() <= 4));
+      allow read, update, delete: if isStaff();
     }
+
     match /ambufleet_closed_reports/{reportId} {
-      allow read, write: if true;
+      allow read, write: if isStaff();
     }
+
     match /ambufleet_vehicle_docs/{docId} {
-      allow read: if true;
-      allow write: if request.resource.data.ambulanceId is string
+      allow read: if isStaff();
+      allow write: if isStaff()
+                   && request.resource.data.ambulanceId is string
                    && request.resource.data.docType is string
                    && request.resource.data.fileDataUrl is string;
     }

@@ -47,7 +47,6 @@ const PartsInventoryView = lazy(() =>
     default: m.PartsInventoryView,
   }))
 );
-import { exportFleetAndStockToCSV } from './utils/shareAndPrint';
 import {
   STORAGE_KEY,
   safeLoadFromStorage,
@@ -55,7 +54,6 @@ import {
   getStorageUsageStats,
   getStorageUsageStatsAsync,
   saveAutoBackupSnapshot,
-  loadAutoBackupSnapshot,
   loadAutoBackupSnapshotAsync,
   getCloudSyncConfig,
   saveCloudSyncConfig,
@@ -93,7 +91,6 @@ import { addMonthsLocal, getLocalDateString } from './utils/dateUtils';
 import {
   verifyLocalAccessPassword,
   verifyManagerPin,
-  updateManagerPin,
 } from './utils/security';
 import {
   checkAndNotifyCriticalExpiries,
@@ -105,11 +102,8 @@ import {
 } from './utils/alarmAudio';
 import { ensureAmbulanceDocuments } from './utils/expiryAlerts';
 import {
-  backupFleetJsonToGoogleDrive,
   getDriveWebhookUrl,
-  saveDriveWebhookUrl,
   getDriveSecretToken,
-  saveDriveSecretToken,
   uploadDataUrlToUnitFolder,
   uploadToGoogleDrive,
   ensureUnitDriveFolder,
@@ -125,30 +119,28 @@ import {
 } from './utils/syncMerge';
 import { recordAppError } from './utils/errorLogger';
 import {
+  hydrateAmbulancesWithFullFleet,
+  mergePreservingLocalDocFiles,
+  hydrateWorkOrders,
+  hydrateSpareParts,
+  getNextWorkOrderCode,
+} from './utils/fleetHydration';
+import { useDevicePreferences } from './hooks/useDevicePreferences';
+import {
   LayoutDashboard,
   Truck,
   CalendarClock,
-  ClipboardCheck,
   Wrench,
   Building2,
   Package,
-  RotateCcw,
   Activity,
   Download,
-  Upload,
-  FileSpreadsheet,
   X,
   Wifi,
   WifiOff,
-  HardDrive,
   AlertTriangle,
-  History,
-  Cloud,
   UserCheck,
-  Lock,
   LogOut,
-  Eye,
-  EyeOff,
   Menu,
   Sparkles,
   FileText,
@@ -180,6 +172,16 @@ import { AlertCenterModal, buildUnifiedAlerts } from './components/AlertCenterMo
 import { AuditLogModal } from './components/AuditLogModal';
 import { HelpAndOnboardingModal } from './components/HelpAndOnboardingModal';
 import { PizarraView, PizarraTodoItem, collectUnitTodos } from './components/PizarraView';
+import { LoginScreen } from './components/auth/LoginScreen';
+import { ManagerPinModal } from './components/modals/ManagerPinModal';
+import { BackupAndSyncModal } from './components/modals/BackupAndSyncModal';
+import { SyncDiagnosticsModal } from './components/modals/SyncDiagnosticsModal';
+import { PwaUpdateBanner } from './components/modals/PwaUpdateBanner';
+import {
+  IncomingUnitAlertBanner,
+  IncomingUnitAlertData,
+} from './components/modals/IncomingUnitAlertBanner';
+import { MobileBottomNav } from './components/layout/MobileBottomNav';
 
 type ActiveTab =
   | 'dashboard'
@@ -190,105 +192,6 @@ type ActiveTab =
   | 'workorders'
   | 'workshops'
   | 'parts';
-
-const normalizeAmbulanceStatus = (st: string): AmbulanceStatus => {
-  if (st === 'Disponible' || st === 'Activa') return 'Disponible';
-  if (st === 'En taller' || st === 'En Taller') return 'En taller';
-  return 'Fuera de servicio';
-};
-
-const normalizeWorkOrderStatus = (st: string): WorkOrderStatus => {
-  if (st === 'Reportada' || st === 'Pendiente') return 'Reportada';
-  if (st === 'Asignada' || st === 'En Diagnóstico' || st === 'Esperando Repuestos')
-    return 'Asignada';
-  if (st === 'En taller' || st === 'En Reparación') return 'En taller';
-  if (st === 'Reparada') return 'Reparada';
-  return 'Cerrada';
-};
-
-const hydrateAmbulancesWithFullFleet = (saved: Ambulance[]): Ambulance[] => {
-  return saved.map((a) => ({
-    ...a,
-    status: normalizeAmbulanceStatus(a.status),
-    documents: ensureAmbulanceDocuments(a),
-  }));
-};
-
-const mergePreservingLocalDocFiles = (
-  remoteAmbs: Ambulance[],
-  localAmbs: Ambulance[]
-): Ambulance[] => {
-  const localById = new Map(localAmbs.map((a) => [a.id, a]));
-  return remoteAmbs.map((rem) => {
-    const loc = localById.get(rem.id);
-    if (!loc || !rem.documents) return rem;
-    return {
-      ...rem,
-      documents: rem.documents.map((rd) => {
-        const ld = loc.documents?.find((d) => d.type === rd.type);
-        if (
-          !rd.fileDataUrl &&
-          ld?.fileDataUrl &&
-          (!rd.fileName || rd.fileName === ld.fileName)
-        ) {
-          return {
-            ...rd,
-            fileDataUrl: ld.fileDataUrl,
-            fileUrl: rd.fileUrl || ld.fileUrl,
-          };
-        }
-        return rd;
-      }),
-    };
-  });
-};
-
-const hydrateWorkOrders = (saved: WorkOrder[]): WorkOrder[] => {
-  return saved.map((wo) => ({
-    ...wo,
-    code: wo.code.replace(/^OT-/, 'OR-'),
-    workshopId: wo.workshopId || 'ws-1',
-    status: normalizeWorkOrderStatus(wo.status),
-    entryDate: wo.entryDate || wo.createdAt,
-    workshopReport: wo.workshopReport || '',
-    warranty: wo.warranty || '6 meses en reparación',
-    partsUsed: (wo.partsUsed || []).map((p) => ({
-      partId: p.partId,
-      partName: p.partName,
-      sku: p.sku,
-      quantity: p.quantity,
-      deductedFromStock: p.deductedFromStock,
-    })),
-  }));
-};
-
-const hydrateSpareParts = (saved: SparePart[]): SparePart[] => {
-  return saved.map((sp) => ({
-    id: sp.id,
-    sku: sp.sku,
-    name: sp.name,
-    category: sp.category,
-    compatibleModels: sp.compatibleModels,
-    stockQuantity: sp.stockQuantity,
-    minStockAlert: sp.minStockAlert,
-    warehouseLocation: sp.warehouseLocation || 'Almacén Central',
-    supplier: sp.supplier,
-    supplierContact: sp.supplierContact || 'Contacto proveedor',
-    isVehicleOnboardStandard: sp.isVehicleOnboardStandard,
-  }));
-};
-
-const getNextWorkOrderCode = (existingOrders: WorkOrder[]): string => {
-  const currentYear = new Date().getFullYear();
-  const yearPrefix = `OR-${currentYear}-`;
-  const maxNum = existingOrders.reduce((max, wo) => {
-    if (!wo.code.startsWith(yearPrefix)) return max;
-    const match = wo.code.match(/(\d+)$/);
-    const num = match ? parseInt(match[1], 10) : 0;
-    return num > max ? num : max;
-  }, 0);
-  return `${yearPrefix}${String(maxNum + 1).padStart(3, '0')}`;
-};
 
 const AUTH_SESSION_KEY = `${STORAGE_KEY}_authenticated`;
 
@@ -314,9 +217,7 @@ export function App() {
     safeLoadFromStorage<UserRole>(`${STORAGE_KEY}_role`, 'Encargado')
   );
   const [showBackupModal, setShowBackupModal] = useState(false);
-  const [isOnline, setIsOnline] = useState<boolean>(
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
+  const [showSyncDiagnostics, setShowSyncDiagnostics] = useState(false);
   const [storageStats, setStorageStats] = useState(() => getStorageUsageStats());
   const [quotaAlert, setQuotaAlert] = useState<boolean>(false);
   const [cloudConfig, setCloudConfig] = useState(() => getCloudSyncConfig());
@@ -325,11 +226,7 @@ export function App() {
   const [realtimeLive, setRealtimeLive] = useState<boolean>(false);
   const [qrSelectedAmbId, setQrSelectedAmbId] = useState<string | undefined>(undefined);
   const [showPinModal, setShowPinModal] = useState<boolean>(false);
-  const [pinInput, setPinInput] = useState<string>('');
-  const [pinError, setPinError] = useState<string>('');
-  const [newPinInput, setNewPinInput] = useState<string>('');
-  const [pinSavedMsg, setPinSavedMsg] = useState<string>('');
-  const [useFirebaseEmailLogin, setUseFirebaseEmailLogin] = useState<boolean>(false);
+  const [useFirebaseEmailLogin, setUseFirebaseEmailLogin] = useState<boolean>(true);
   const [firebaseEmail, setFirebaseEmail] = useState<string>('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [showAiModal, setShowAiModal] = useState<boolean>(false);
@@ -340,30 +237,25 @@ export function App() {
   const [showAuditLog, setShowAuditLog] = useState<boolean>(false);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
-  const [darkMode, setDarkMode] = useState<boolean>(() =>
-    safeLoadFromStorage<boolean>(`${STORAGE_KEY}_darkMode`, false)
-  );
-  const [largeText, setLargeText] = useState<boolean>(() =>
-    safeLoadFromStorage<boolean>(`${STORAGE_KEY}_largeText`, false)
-  );
-  const [alarmSoundEnabled, setAlarmSoundEnabled] = useState<boolean>(() =>
-    safeLoadFromStorage<boolean>(`${STORAGE_KEY}_alarm_sound`, true)
-  );
-  const [incomingUnitAlert, setIncomingUnitAlert] = useState<{
-    plate: string;
-    code: string;
-    urgency: string;
-    description: string;
-    reporterName: string;
-    ambulanceId?: string;
-    count: number;
-  } | null>(null);
+  const {
+    isOnline,
+    darkMode,
+    setDarkMode,
+    largeText,
+    setLargeText,
+    alarmSoundEnabled,
+    alarmSoundEnabledRef,
+    toggleAlarmSound: handleToggleAlarmSound,
+    pwaUpdateAvailable,
+    dismissPwaUpdate,
+    applyPwaUpdate,
+  } = useDevicePreferences();
+  const [incomingUnitAlert, setIncomingUnitAlert] =
+    useState<IncomingUnitAlertData | null>(null);
   const seenUnitReportIdsRef = useRef<Set<string>>(new Set());
   const [driveWebhookUrl, setDriveWebhookUrl] = useState<string>(() =>
     getDriveWebhookUrl()
   );
-  const [driveStatusMsg, setDriveStatusMsg] = useState<string>('');
-  const [isUploadingDrive, setIsUploadingDrive] = useState<boolean>(false);
   const [isUnitReportMode, setIsUnitReportMode] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -377,13 +269,15 @@ export function App() {
   const hasHydratedRef = useRef<boolean>(false);
   const ambulancesRef = useRef<Ambulance[]>([]);
   const checklistsRef = useRef<FleetChecklist[]>([]);
-  const alarmSoundEnabledRef = useRef<boolean>(alarmSoundEnabled);
   const [loginPinInput, setLoginPinInput] = useState<string>('');
   const [driveSecretToken, setDriveSecretToken] = useState<string>(() =>
     getDriveSecretToken()
   );
   const dirtyKeysRef = useRef<Set<FleetCollectionKey>>(
     new Set(loadPendingSyncKeys() as FleetCollectionKey[])
+  );
+  const [pendingSyncKeys, setPendingSyncKeys] = useState<FleetCollectionKey[]>(
+    () => loadPendingSyncKeys() as FleetCollectionKey[]
   );
   const prevSyncSnapshotRef = useRef<{
     ambulances: Ambulance[];
@@ -397,8 +291,6 @@ export function App() {
   } | null>(null);
   const [authFailedAttempts, setAuthFailedAttempts] = useState<number>(0);
   const [authLockUntil, setAuthLockUntil] = useState<number>(0);
-  const [pinFailedAttempts, setPinFailedAttempts] = useState<number>(0);
-  const [pinLockUntil, setPinLockUntil] = useState<number>(0);
 
   const [ambulances, setAmbulances] = useState<Ambulance[]>(() =>
     hydrateAmbulancesWithFullFleet(
@@ -438,6 +330,7 @@ export function App() {
     const entry: AuditLogEntry = {
       id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       role: currentRole,
       action,
       target,
@@ -446,55 +339,9 @@ export function App() {
     setAuditLogs((prev) => [entry, ...prev].slice(0, 400));
   };
 
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('dark-campa', darkMode);
-      safeSaveToStorage(`${STORAGE_KEY}_darkMode`, darkMode);
-    }
-  }, [darkMode]);
-
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('large-text-ui', largeText);
-      safeSaveToStorage(`${STORAGE_KEY}_largeText`, largeText);
-    }
-  }, [largeText]);
-
-  const handleToggleAlarmSound = () => {
-    setAlarmSoundEnabled((prev) => {
-      const next = !prev;
-      safeSaveToStorage(`${STORAGE_KEY}_alarm_sound`, next);
-      if (next) {
-        playIncomingUnitAlarm(false);
-      }
-      return next;
-    });
-  };
-
   const [closedReports, setClosedReports] = useState<ClosedReportRecord[]>(() =>
     safeLoadFromStorage(`${STORAGE_KEY}_closed_reports`, [])
   );
-  // Detector de estado Online / Offline (PWA)
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    const handleWinError = (ev: ErrorEvent) => {
-      recordAppError('WindowError', ev.error || ev.message);
-    };
-    const handleUnhandled = (ev: PromiseRejectionEvent) => {
-      recordAppError('UnhandledRejection', ev.reason);
-    };
-    window.addEventListener('error', handleWinError);
-    window.addEventListener('unhandledrejection', handleUnhandled);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('error', handleWinError);
-      window.removeEventListener('unhandledrejection', handleUnhandled);
-    };
-  }, []);
 
   // Deep link desde etiquetas QR (?amb=AMB-01)
   useEffect(() => {
@@ -935,24 +782,27 @@ export function App() {
     return () => unsubClosed();
   }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline]);
 
-  // Publicar catálogo mínimo de matrículas para el acceso rápido de unidades
+  // Publicar catálogo mínimo de matrículas con debounce para evitar escrituras redundantes
   useEffect(() => {
     if (!isAuthenticated || !cloudConfig.enabled || !isOnline) return;
     const pid =
       cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
     const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
-    publishPublicPlates(
-      ambulances.map((a) => ({
-        id: a.id,
-        code: a.code,
-        plate: a.plate,
-        brand: a.brand,
-        model: a.model,
-        mileage: a.mileage,
-      })),
-      pid,
-      key
-    );
+    const timer = window.setTimeout(() => {
+      publishPublicPlates(
+        ambulances.map((a) => ({
+          id: a.id,
+          code: a.code,
+          plate: a.plate,
+          brand: a.brand,
+          model: a.model,
+          mileage: a.mileage,
+        })),
+        pid,
+        key
+      );
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline, ambulances]);
 
   // Mantener refs sincronizadas para closures de suscripciones en tiempo real
@@ -964,69 +814,37 @@ export function App() {
     checklistsRef.current = checklists;
   }, [checklists]);
 
+  // Auto-push offline-first con cola persistente y limpieza solo tras ACK
   useEffect(() => {
-    alarmSoundEnabledRef.current = alarmSoundEnabled;
-  }, [alarmSoundEnabled]);
+    const currentSnap = {
+      ambulances,
+      workshops,
+      preventiveSchedules,
+      checklists,
+      workOrders,
+      spareParts,
+      stockMovements,
+      auditLogs,
+    };
 
-  // Auto-push con debounce a Firebase solo para colecciones modificadas
-  useEffect(() => {
     if (!prevSyncSnapshotRef.current) {
-      prevSyncSnapshotRef.current = {
-        ambulances,
-        workshops,
-        preventiveSchedules,
-        checklists,
-        workOrders,
-        spareParts,
-        stockMovements,
-        auditLogs,
-      };
+      prevSyncSnapshotRef.current = currentSnap;
     }
 
     const prevSnap = prevSyncSnapshotRef.current;
     if (isApplyingRemoteRef.current) {
       isApplyingRemoteRef.current = false;
-      prevSyncSnapshotRef.current = {
-        ambulances,
-        workshops,
-        preventiveSchedules,
-        checklists,
-        workOrders,
-        spareParts,
-        stockMovements,
-        auditLogs,
-      };
+      prevSyncSnapshotRef.current = currentSnap;
       return;
     }
 
-    if (!isAuthenticated || !cloudConfig.enabled || !isOnline) {
-      prevSyncSnapshotRef.current = {
-        ambulances,
-        workshops,
-        preventiveSchedules,
-        checklists,
-        workOrders,
-        spareParts,
-        stockMovements,
-        auditLogs,
-      };
-      return;
-    }
     if (!hasHydratedRef.current) {
       hasHydratedRef.current = true;
-      prevSyncSnapshotRef.current = {
-        ambulances,
-        workshops,
-        preventiveSchedules,
-        checklists,
-        workOrders,
-        spareParts,
-        stockMovements,
-        auditLogs,
-      };
+      prevSyncSnapshotRef.current = currentSnap;
       return;
     }
 
+    // Registrar SIEMPRE colecciones modificadas localmente, incluso en modo offline
     if (prevSnap.ambulances !== ambulances) dirtyKeysRef.current.add('ambulances');
     if (prevSnap.workshops !== workshops) dirtyKeysRef.current.add('workshops');
     if (prevSnap.preventiveSchedules !== preventiveSchedules)
@@ -1039,58 +857,69 @@ export function App() {
     if (prevSnap.auditLogs !== auditLogs)
       dirtyKeysRef.current.add('auditLogs');
 
-    prevSyncSnapshotRef.current = {
-      ambulances,
-      workshops,
-      preventiveSchedules,
-      checklists,
-      workOrders,
-      spareParts,
-      stockMovements,
-      auditLogs,
-    };
+    prevSyncSnapshotRef.current = currentSnap;
 
-    if (dirtyKeysRef.current.size === 0) return;
-    savePendingSyncKeys(dirtyKeysRef.current);
+    const dirtyList = Array.from(dirtyKeysRef.current);
+    savePendingSyncKeys(dirtyList);
+    setPendingSyncKeys(dirtyList);
 
-    const timer = setTimeout(() => {
+    if (dirtyList.length === 0) return;
+    if (!isAuthenticated || !cloudConfig.enabled || !isOnline) return;
+
+    const delayMs = 2000;
+    const timer = window.setTimeout(() => {
       const keysToPush = Array.from(dirtyKeysRef.current);
       if (keysToPush.length === 0) return;
-      dirtyKeysRef.current.clear();
-      savePendingSyncKeys([]);
+
+      const pushedSnap = { ...currentSnap };
       const nowIso = new Date().toISOString();
+
       pushFleetStateToFirebase(
         {
           updatedAt: nowIso,
           updatedByRole: currentRole,
-          ambulances,
-          workshops,
-          preventiveSchedules,
-          checklists,
-          workOrders,
-          spareParts,
-          stockMovements,
-          auditLogs,
+          ...pushedSnap,
         },
         cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
         cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey,
         keysToPush
       ).then((res) => {
         if (res.ok) {
+          // Limpiar solo las colecciones que no volvieron a cambiar mientras subían
+          const latestSnap = prevSyncSnapshotRef.current;
+          for (const k of keysToPush) {
+            if (!latestSnap || latestSnap[k] === pushedSnap[k]) {
+              dirtyKeysRef.current.delete(k);
+            }
+          }
+          const remaining = Array.from(dirtyKeysRef.current);
+          savePendingSyncKeys(remaining);
+          setPendingSyncKeys(remaining);
           setRealtimeLive(true);
+          setCloudConfig((prev) => {
+            const next = { ...prev, lastSyncedAt: res.timestamp };
+            saveCloudSyncConfig(next);
+            return next;
+          });
+          if (res.warning) {
+            recordAppError('FirebaseSyncWarning', res.warning);
+            setFirebaseStatusMsg(`⚠️ ${res.warning}`);
+          }
         } else {
           keysToPush.forEach((k) => dirtyKeysRef.current.add(k));
-          savePendingSyncKeys(dirtyKeysRef.current);
+          const remaining = Array.from(dirtyKeysRef.current);
+          savePendingSyncKeys(remaining);
+          setPendingSyncKeys(remaining);
           recordAppError('FirebaseSync', res.error || 'Error al sincronizar');
           setRealtimeLive(false);
           setFirebaseStatusMsg(
-            `⚠️ Error al sincronizar: ${res.error || 'reintentando en el próximo cambio'}`
+            `⚠️ Error al sincronizar: ${res.error || 'pendiente en cola offline'}`
           );
         }
       });
-    }, 2000);
+    }, delayMs);
 
-    return () => clearTimeout(timer);
+    return () => window.clearTimeout(timer);
   }, [
     isAuthenticated,
     cloudConfig.enabled,
@@ -1150,22 +979,26 @@ export function App() {
     safeSaveToStorage(`${STORAGE_KEY}_audit`, auditLogs);
   }, [auditLogs]);
 
+  // Debounce de copia automática local para evitar serializaciones síncronas continuas
   useEffect(() => {
     if (!isIdbHydratedRef.current) return;
-    saveAutoBackupSnapshot(
-      {
-        ambulances,
-        workshops,
-        preventiveSchedules,
-        checklists,
-        workOrders,
-        spareParts,
-        stockMovements,
-      },
-      'Copia automática tras cambio de datos'
-    );
-    setStorageStats(getStorageUsageStats());
-    getStorageUsageStatsAsync().then((stats) => setStorageStats(stats));
+    const timer = window.setTimeout(() => {
+      saveAutoBackupSnapshot(
+        {
+          ambulances,
+          workshops,
+          preventiveSchedules,
+          checklists,
+          workOrders,
+          spareParts,
+          stockMovements,
+        },
+        'Copia automática tras cambio de datos'
+      );
+      setStorageStats(getStorageUsageStats());
+      getStorageUsageStatsAsync().then((stats) => setStorageStats(stats));
+    }, 3500);
+    return () => window.clearTimeout(timer);
   }, [
     ambulances,
     workshops,
@@ -2622,19 +2455,27 @@ export function App() {
         workOrders,
         spareParts,
         stockMovements,
+        auditLogs,
       },
       cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
       cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
     );
     setIsSyncingFirebase(false);
     if (res.ok) {
+      dirtyKeysRef.current.clear();
+      savePendingSyncKeys([]);
+      setPendingSyncKeys([]);
+      setRealtimeLive(true);
       const next = { ...cloudConfig, lastSyncedAt: nowIso };
       setCloudConfig(next);
       saveCloudSyncConfig(next);
       setFirebaseStatusMsg(
-        `✅ Sincronizado con Firebase (${new Date(nowIso).toLocaleTimeString('es-ES')})`
+        res.warning
+          ? `✅ Sincronizado (${new Date(nowIso).toLocaleTimeString('es-ES')}) • ⚠️ ${res.warning}`
+          : `✅ Sincronizado con Firebase (${new Date(nowIso).toLocaleTimeString('es-ES')})`
       );
     } else {
+      recordAppError('FirebaseManualPush', res.error || 'Error en subida manual');
       setFirebaseStatusMsg(`⚠️ ${res.error}`);
     }
   };
@@ -2887,178 +2728,34 @@ export function App() {
 
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-        <div className="max-w-sm w-full bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-5">
-          <div className="flex flex-col items-center text-center space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-rose-600 flex items-center justify-center shadow-md">
-              <Activity className="w-7 h-7 text-white" />
-            </div>
-            <div>
-              <h1 className="text-lg font-extrabold text-slate-900">
-                Ambu-<span className="text-rose-600">lzflota</span>
-              </h1>
-              <p className="text-xs text-slate-500">
-                Gestión de 21 Ambulancias y Talleres Externos
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
-            <div className="flex rounded-xl bg-slate-100 p-1 text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  setUseFirebaseEmailLogin(false);
-                  setAuthError('');
-                }}
-                className={`flex-1 py-1.5 rounded-lg transition ${
-                  !useFirebaseEmailLogin
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-500'
-                }`}
-              >
-                Clave Flota
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUseFirebaseEmailLogin(true);
-                  setAuthError('');
-                }}
-                className={`flex-1 py-1.5 rounded-lg transition ${
-                  useFirebaseEmailLogin
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-500'
-                }`}
-              >
-                Firebase Auth (Email)
-              </button>
-            </div>
-
-            {useFirebaseEmailLogin && (
-              <div>
-                <label className="font-bold text-slate-700 block mb-1.5">
-                  Correo Electrónico (Firebase)
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={firebaseEmail}
-                  onChange={(e) => setFirebaseEmail(e.target.value)}
-                  placeholder="encargado@flota.es"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="font-bold text-slate-700 block mb-1.5 flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-blue-600" />
-                Contraseña de Acceso
-              </label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  autoFocus
-                  value={passwordInput}
-                  onChange={(e) => {
-                    setPasswordInput(e.target.value);
-                    if (authError) setAuthError('');
-                  }}
-                  placeholder="Introduce la contraseña..."
-                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-2.5 top-2.5 p-1 text-slate-400 hover:text-slate-700"
-                  title={showPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-              {authError && (
-                <p className="text-rose-600 font-bold mt-1.5">{authError}</p>
-              )}
-            </div>
-
-            <div>
-              <label className="font-bold text-slate-700 block mb-1.5">
-                Entrar con el Rol
-              </label>
-              <select
-                value={currentRole}
-                onChange={(e) => setCurrentRole(e.target.value as UserRole)}
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 font-bold text-slate-900"
-              >
-                <option value="Encargado">
-                  Encargado de Vehículos (Acceso Completo)
-                </option>
-                <option value="Operador">
-                  Operador (Flota, Incidencias, Stock y Checklists)
-                </option>
-              </select>
-            </div>
-
-            {currentRole === 'Encargado' && (
-              <div>
-                <label className="font-bold text-slate-700 block mb-1.5">
-                  PIN de Encargado (4 dígitos)
-                </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={4}
-                  required
-                  value={loginPinInput}
-                  onChange={(e) => {
-                    setLoginPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                    if (authError) setAuthError('');
-                  }}
-                  placeholder="•••• (por defecto 1978)"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 tracking-widest"
-                />
-              </div>
-            )}
-
-            <label className="flex items-center gap-2 text-slate-600 font-medium cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rememberDevice}
-                onChange={(e) => setRememberDevice(e.target.checked)}
-                className="rounded text-blue-600"
-              />
-              Recordar acceso en este móvil / tablet
-            </label>
-
-            <button
-              type="submit"
-              className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition"
-            >
-              Entrar a Ambu-lzflota
-            </button>
-          </form>
-
-          <div className="pt-3 border-t border-slate-200 text-center space-y-2">
-            <p className="text-[11px] text-slate-500 font-semibold">
-              ¿Estás en una ambulancia y quieres avisar de una avería?
-            </p>
-            <button
-              type="button"
-              onClick={() => setIsUnitReportMode(true)}
-              className="w-full py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center justify-center gap-1.5"
-            >
-              <AlertTriangle className="w-4 h-4" />
-              Parte Rápido Unidad (Por Matrícula)
-            </button>
-          </div>
-        </div>
-      </div>
+      <LoginScreen
+        useFirebaseEmailLogin={useFirebaseEmailLogin}
+        onToggleFirebaseEmailLogin={(useEmail) => {
+          setUseFirebaseEmailLogin(useEmail);
+          setAuthError('');
+        }}
+        firebaseEmail={firebaseEmail}
+        onFirebaseEmailChange={setFirebaseEmail}
+        passwordInput={passwordInput}
+        onPasswordInputChange={(val) => {
+          setPasswordInput(val);
+          if (authError) setAuthError('');
+        }}
+        showPassword={showPassword}
+        onToggleShowPassword={() => setShowPassword((prev) => !prev)}
+        currentRole={currentRole}
+        onRoleChange={setCurrentRole}
+        loginPinInput={loginPinInput}
+        onLoginPinChange={(val) => {
+          setLoginPinInput(val);
+          if (authError) setAuthError('');
+        }}
+        rememberDevice={rememberDevice}
+        onRememberDeviceChange={setRememberDevice}
+        authError={authError}
+        onSubmit={handleLoginSubmit}
+        onOpenUnitReportMode={() => setIsUnitReportMode(true)}
+      />
     );
   }
 
@@ -3392,8 +3089,6 @@ export function App() {
                 onChange={(e) => {
                   const nextRole = e.target.value as UserRole;
                   if (nextRole === 'Encargado' && currentRole === 'Operador') {
-                    setPinInput('');
-                    setPinError('');
                     setShowPinModal(true);
                     return;
                   }
@@ -3418,32 +3113,42 @@ export function App() {
                 </option>
               </select>
             </div>
-            <span
+            <button
+              type="button"
+              onClick={() => setShowSyncDiagnostics(true)}
               title={
                 isOnline
-                  ? 'PWA Conectada (Service Worker activo para uso offline)'
-                  : 'Modo sin conexión activo: trabajando sobre caché local'
+                  ? 'Abrir diagnóstico de sincronización y cola offline'
+                  : 'Modo sin conexión activo: pulsa para ver cola pendiente'
               }
-              className={`hidden lg:flex h-9 px-2.5 rounded-xl text-[11px] font-bold items-center gap-1 border ${
-                isOnline
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
-                  : 'bg-amber-950/80 text-amber-300 border-amber-700'
+              className={`hidden lg:flex h-9 px-2.5 rounded-xl text-[11px] font-bold items-center gap-1.5 border transition hover:brightness-110 ${
+                !isOnline
+                  ? 'bg-amber-950/80 text-amber-300 border-amber-700'
+                  : pendingSyncKeys.length > 0
+                  ? 'bg-blue-950/80 text-blue-200 border-blue-700'
+                  : 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
               }`}
             >
               {isOnline ? (
                 <>
                   <Wifi className="w-3.5 h-3.5" />
                   <span className="hidden xl:inline">
-                    {realtimeLive ? 'Sync En Vivo' : 'Online PWA'}
+                    {pendingSyncKeys.length > 0
+                      ? `Pendiente (${pendingSyncKeys.length})`
+                      : realtimeLive
+                      ? 'Sync En Vivo'
+                      : 'Online PWA'}
                   </span>
                 </>
               ) : (
                 <>
                   <WifiOff className="w-3.5 h-3.5" />
-                  <span>Offline</span>
+                  <span>
+                    Offline{pendingSyncKeys.length > 0 ? ` (${pendingSyncKeys.length})` : ''}
+                  </span>
                 </>
               )}
-            </span>
+            </button>
 
             {/* Botón único de Herramientas / Más opciones (Móvil, Tablet y Web) */}
             <div className="relative">
@@ -3541,6 +3246,24 @@ export function App() {
                       type="button"
                       onClick={() => {
                         setShowToolsMenu(false);
+                        setShowSyncDiagnostics(true);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Activity className="w-4 h-4 text-emerald-400" />
+                        Diagnóstico Sync
+                      </span>
+                      {pendingSyncKeys.length > 0 && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">
+                          {pendingSyncKeys.length} pend.
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
                         setShowBackupModal(true);
                       }}
                       className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
@@ -3592,8 +3315,6 @@ export function App() {
                           const nextRole = e.target.value as UserRole;
                           setShowToolsMenu(false);
                           if (nextRole === 'Encargado' && currentRole === 'Operador') {
-                            setPinInput('');
-                            setPinError('');
                             setShowPinModal(true);
                             return;
                           }
@@ -3625,49 +3346,24 @@ export function App() {
 
       {/* Main Content */}
       <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 pb-24 md:py-6 md:pb-8 flex-1 space-y-4 overflow-x-hidden">
+        {pwaUpdateAvailable && (
+          <PwaUpdateBanner
+            onApplyUpdate={applyPwaUpdate}
+            onDismiss={dismissPwaUpdate}
+          />
+        )}
         {incomingUnitAlert && (
-          <div className="p-4 rounded-2xl bg-rose-600 text-white shadow-xl border-2 border-rose-300 flex flex-wrap items-center justify-between gap-3 animate-pulse">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                <Bell className="w-5 h-5 text-white" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-black uppercase tracking-wider text-rose-100">
-                  🚨 Alarma de Parte Recibido ({incomingUnitAlert.count}) •{' '}
-                  {incomingUnitAlert.urgency}
-                </p>
-                <p className="text-sm font-extrabold truncate">
-                  {incomingUnitAlert.code} ({incomingUnitAlert.plate}) —{' '}
-                  {incomingUnitAlert.reporterName}
-                </p>
-                <p className="text-xs text-rose-100 truncate">
-                  {incomingUnitAlert.description}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (incomingUnitAlert.ambulanceId) {
-                    setQrSelectedAmbId(incomingUnitAlert.ambulanceId);
-                  }
-                  setActiveTab('pizarra');
-                  setIncomingUnitAlert(null);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-white text-rose-700 font-black text-xs hover:bg-rose-50 shadow-sm"
-              >
-                Ver en Pizarra
-              </button>
-              <button
-                type="button"
-                onClick={() => setIncomingUnitAlert(null)}
-                className="px-3 py-2 rounded-xl bg-rose-800/80 hover:bg-rose-900 text-white font-bold text-xs border border-rose-400/50"
-              >
-                Entendido
-              </button>
-            </div>
-          </div>
+          <IncomingUnitAlertBanner
+            alert={incomingUnitAlert}
+            onViewInPizarra={() => {
+              if (incomingUnitAlert.ambulanceId) {
+                setQrSelectedAmbId(incomingUnitAlert.ambulanceId);
+              }
+              setActiveTab('pizarra');
+              setIncomingUnitAlert(null);
+            }}
+            onDismiss={() => setIncomingUnitAlert(null)}
+          />
         )}
         {/* Aviso automático de límite de almacenamiento local */}
         {(storageStats.isWarning || quotaAlert) && (
@@ -3944,502 +3640,117 @@ export function App() {
         </Suspense>
       </main>
 
-      {/* Modal Backup Automático, Cuota de Almacenamiento y Sincronización (Fase 0) */}
       {showBackupModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-blue-600" />
-                Backup Automático, Almacenamiento y Sincronización
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowBackupModal(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Medidor de almacenamiento LocalStorage */}
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-              <div className="flex items-center justify-between font-bold text-slate-800">
-                <span>Uso de Memoria Local (Offline Cache)</span>
-                <span>
-                  {formatBytes(storageStats.usedBytes)} / {formatBytes(storageStats.maxBytes)} ({storageStats.usagePercent}%)
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all ${
-                    storageStats.isCritical
-                      ? 'bg-rose-600'
-                      : storageStats.isWarning
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-600'
-                  }`}
-                  style={{ width: `${Math.max(3, storageStats.usagePercent)}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Las fotos adjuntas se comprimen automáticamente (JPEG 640px) para proteger la cuota de almacenamiento offline.
-              </p>
-            </div>
-
-            {/* Snapshot de Backup Automático Local */}
-            {(() => {
-              const autoSnap = loadAutoBackupSnapshot();
-              return (
-                <div className="p-3.5 rounded-xl bg-blue-50/60 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div>
-                    <span className="font-bold text-blue-950 flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-blue-600" />
-                      Punto de Restauración Automático Local
-                    </span>
-                    <span className="text-[11px] text-blue-700 block mt-0.5">
-                      {autoSnap
-                        ? `Última copia automática: ${new Date(autoSnap.timestamp).toLocaleString('es-ES')}`
-                        : 'Se genera automáticamente con cada cambio.'}
-                    </span>
-                  </div>
-                  {autoSnap && (
-                    <button
-                      type="button"
-                      onClick={handleRestoreAutoBackup}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
-                    >
-                      Restaurar Punto
-                    </button>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Exportar / Importar Archivo JSON y CSV */}
-            <div className="space-y-2.5 text-xs">
-              <button
-                type="button"
-                onClick={handleDownloadJsonBackup}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center justify-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                Descargar Copia de Seguridad Completa (.JSON)
-              </button>
-
-              <label className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold flex items-center justify-center gap-2 cursor-pointer">
-                <Upload className="w-4 h-4 text-blue-600" />
-                <span>Cargar / Restaurar Copia desde Archivo (.JSON)</span>
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleImportJsonBackup}
-                  className="hidden"
-                />
-              </label>
-
-              <button
-                type="button"
-                onClick={() => exportFleetAndStockToCSV(ambulances, spareParts)}
-                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2"
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                Exportar Flota ({ambulances.length}) y Stock a Excel (.CSV)
-              </button>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  const confirmed = window.confirm(
-                    '¿Seguro que quieres DEJAR TODO A CERO? Se borrarán todas las ambulancias, órdenes, preventivos, partes, repuestos y talleres tanto en este dispositivo como en Firebase.'
-                  );
-                  if (!confirmed) return;
-                  ambulancesRef.current = [];
-                  checklistsRef.current = [];
-                  setAmbulances([]);
-                  setWorkshops([]);
-                  setPreventiveSchedules([]);
-                  setChecklists([]);
-                  setWorkOrders([]);
-                  setSpareParts([]);
-                  setStockMovements([]);
-                  setClosedReports([]);
-                  setAuditLogs([]);
-                  safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
-                  if (cloudConfig.enabled && isOnline) {
-                    const pid =
-                      cloudConfig.firebaseProjectId ||
-                      DEFAULT_FIREBASE_CONFIG.projectId;
-                    const key =
-                      cloudConfig.firebaseApiKey ||
-                      DEFAULT_FIREBASE_CONFIG.apiKey;
-                    await pushFleetStateToFirebase(
-                      {
-                        updatedAt: new Date().toISOString(),
-                        updatedByRole: currentRole,
-                        ambulances: [],
-                        workshops: [],
-                        preventiveSchedules: [],
-                        checklists: [],
-                        workOrders: [],
-                        spareParts: [],
-                        stockMovements: [],
-                        auditLogs: [],
-                      },
-                      pid,
-                      key
-                    );
-                    await publishPublicPlates([], pid, key);
-                  }
-                  setFirebaseStatusMsg('🧹 Todo dejado a cero (local y nube).');
-                  setShowBackupModal(false);
-                }}
-                className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold flex items-center justify-center gap-2"
-              >
-                <RotateCcw className="w-4 h-4" />
-                Dejar todo a cero (Vaciar Flota, Órdenes y Nube)
-              </button>
-            </div>
-
-            {/* Sincronización Nube 2 Usuarios en Firebase (Proyecto: gestion-ambulancias-flota) */}
-            <div className="pt-3 border-t border-slate-200 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Cloud className="w-4 h-4 text-amber-500" />
-                  Sincronización en la Nube con Firebase (2 Usuarios)
-                </span>
-                <a
-                  href={DEFAULT_FIREBASE_CONFIG.hostingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[11px] font-bold text-blue-600 hover:underline"
-                >
-                  Abrir App en Firebase Hosting ↗
-                </a>
-              </div>
-
-              <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-slate-700">
-                    Proyecto Firebase:{' '}
-                    <strong className="font-mono text-slate-900">
-                      {cloudConfig.firebaseProjectId}
-                    </strong>
-                  </span>
-                  {cloudConfig.lastSyncedAt && (
-                    <span className="text-emerald-700 font-bold">
-                      Última sync:{' '}
-                      {new Date(cloudConfig.lastSyncedAt).toLocaleTimeString(
-                        'es-ES'
-                      )}
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={isSyncingFirebase}
-                    onClick={handlePushToFirebase}
-                    className="py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Subir Datos a Firebase
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSyncingFirebase}
-                    onClick={handlePullFromFirebase}
-                    className="py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Descargar desde Firebase
-                  </button>
-                </div>
-
-                {firebaseStatusMsg && (
-                  <p className="text-[11px] font-medium text-slate-700 bg-white/90 p-2 rounded-lg border border-amber-200">
-                    {firebaseStatusMsg}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Configuración del PIN rápido de 4 dígitos para el rol Encargado */}
-            {currentRole === 'Encargado' && (
-              <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
-                <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Lock className="w-4 h-4 text-blue-600" />
-                  PIN de Seguridad Rol Encargado (4 dígitos)
-                </span>
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    maxLength={4}
-                    inputMode="numeric"
-                    value={newPinInput}
-                    onChange={(e) => {
-                      setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                      setPinSavedMsg('');
-                    }}
-                    placeholder="Nuevo PIN (4 dígitos, por defecto 1978)"
-                    className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 font-mono font-bold"
-                  />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const ok = await updateManagerPin(newPinInput);
-                      if (ok) {
-                        setNewPinInput('');
-                        setPinSavedMsg('✅ PIN de Encargado actualizado.');
-                      } else {
-                        setPinSavedMsg('⚠️ Introduce exactamente 4 dígitos numéricos.');
-                      }
-                    }}
-                    className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold"
-                  >
-                    Guardar PIN
-                  </button>
-                </div>
-                {pinSavedMsg && (
-                  <p className="text-[11px] font-semibold text-slate-700">{pinSavedMsg}</p>
-                )}
-              </div>
-            )}
-
-            {/* Copia y archivo en Google Drive (flotaambulz@gmail.com - 15 GB gratis) */}
-            <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <HardDrive className="w-4 h-4 text-emerald-600" />
-                  Google Drive (flotaambulz@gmail.com — 15 GB)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => openGoogleDriveFolder()}
-                  className="text-[11px] font-bold text-emerald-700 hover:underline flex items-center gap-1"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  Abrir Carpeta Drive ↗
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Pega aquí la URL de tu Web App de Google Apps Script y tu Token Secreto para proteger Drive y el envío de correos.
-              </p>
-              <input
-                type="password"
-                value={driveSecretToken}
-                onChange={(e) => {
-                  setDriveSecretToken(e.target.value);
-                  saveDriveSecretToken(e.target.value);
-                  setDriveStatusMsg('');
-                }}
-                placeholder="Token Secreto Drive/Email (debe coincidir con SECRET_TOKEN en Apps Script)"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px] font-mono"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="url"
-                  value={driveWebhookUrl}
-                  onChange={(e) => {
-                    setDriveWebhookUrl(e.target.value);
-                    saveDriveWebhookUrl(e.target.value);
-                    setDriveStatusMsg('');
-                  }}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px]"
-                />
-                <button
-                  type="button"
-                  disabled={isUploadingDrive}
-                  onClick={async () => {
-                    setIsUploadingDrive(true);
-                    setDriveStatusMsg('Subiendo copia JSON a Google Drive...');
-                    const res = await backupFleetJsonToGoogleDrive(
-                      {
-                        exportedAt: new Date().toISOString(),
-                        ambulances,
-                        workshops,
-                        preventiveSchedules,
-                        checklists,
-                        workOrders,
-                        spareParts,
-                        stockMovements,
-                      },
-                      getLocalDateString()
-                    );
-                    setIsUploadingDrive(false);
-                    if (res.ok) {
-                      setDriveStatusMsg(
-                        `✅ Backup subido a Google Drive (${res.fileUrl || 'Carpeta Ambu-lzflota/Backups'})`
-                      );
-                    } else {
-                      setDriveStatusMsg(`⚠️ ${res.error}`);
-                    }
-                  }}
-                  className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shrink-0"
-                >
-                  Subir a Drive
-                </button>
-              </div>
-              {driveStatusMsg && (
-                <p className="text-[11px] font-semibold text-slate-700 break-all">
-                  {driveStatusMsg}
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal PIN Rápido de Seguridad para cambiar a Rol Encargado */}
-      {showPinModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xs w-full p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-                <Lock className="w-4 h-4 text-blue-600" />
-                PIN de Encargado
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowPinModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-600">
-              Introduce el PIN de 4 dígitos para activar el rol{' '}
-              <strong>Encargado</strong> (por defecto: <code className="font-mono">1978</code>).
-            </p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const now = Date.now();
-                if (pinLockUntil > now) {
-                  const secs = Math.ceil((pinLockUntil - now) / 1000);
-                  setPinError(`Demasiados intentos. Espera ${secs}s.`);
-                  return;
-                }
-                const valid = await verifyManagerPin(pinInput);
-                if (valid) {
-                  setPinFailedAttempts(0);
-                  setPinLockUntil(0);
-                  setCurrentRole('Encargado');
-                  setShowPinModal(false);
-                  setPinInput('');
-                  setPinError('');
-                } else {
-                  const nextFails = pinFailedAttempts + 1;
-                  setPinFailedAttempts(nextFails);
-                  if (nextFails >= 5) {
-                    setPinLockUntil(Date.now() + 30000);
-                    setPinFailedAttempts(0);
-                    setPinError('PIN bloqueado 30 segundos por seguridad.');
-                  } else {
-                    setPinError('PIN incorrecto. Debe tener 4 dígitos válidos.');
-                  }
-                }
-              }}
-              className="space-y-3 text-xs"
-            >
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={4}
-                autoFocus
-                value={pinInput}
-                onChange={(e) => {
-                  setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                  if (pinError) setPinError('');
-                }}
-                placeholder="••••"
-                className="w-full text-center tracking-[0.6em] text-lg font-extrabold px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50"
-              />
-              {pinError && (
-                <p className="text-rose-600 font-bold text-center">{pinError}</p>
-              )}
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPinModal(false)}
-                  className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
-                >
-                  Desbloquear
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {/* Barra de navegación inferior fija minimalista SOLO para móvil (< md) */}
-      <nav
-        aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.25)] print:hidden"
-      >
-        <div className="grid grid-cols-4 items-center max-w-md mx-auto">
-          {[
-            {
-              id: 'dashboard' as ActiveTab,
-              label: 'Panel',
-              icon: <LayoutDashboard className="w-5 h-5" />,
-            },
-            {
-              id: 'pizarra' as ActiveTab,
-              label: 'Pizarra',
-              icon: <LayoutGrid className="w-5 h-5" />,
-            },
-            {
-              id: 'fleet' as ActiveTab,
-              label: 'Flota',
-              icon: <Truck className="w-5 h-5" />,
-            },
-          ].map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className={`py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition ${
-                  isActive
-                    ? 'text-blue-400'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div
-                  className={`p-1.5 rounded-xl transition ${
-                    isActive ? 'bg-blue-600/20 text-blue-400' : ''
-                  }`}
-                >
-                  {tab.icon}
-                </div>
-                <span className="truncate max-w-full">{tab.label}</span>
-              </button>
+        <BackupAndSyncModal
+          currentRole={currentRole}
+          storageStats={storageStats}
+          cloudConfig={cloudConfig}
+          firebaseStatusMsg={firebaseStatusMsg}
+          isSyncingFirebase={isSyncingFirebase}
+          driveWebhookUrl={driveWebhookUrl}
+          onDriveWebhookUrlChange={setDriveWebhookUrl}
+          driveSecretToken={driveSecretToken}
+          onDriveSecretTokenChange={setDriveSecretToken}
+          ambulances={ambulances}
+          workshops={workshops}
+          preventiveSchedules={preventiveSchedules}
+          checklists={checklists}
+          workOrders={workOrders}
+          spareParts={spareParts}
+          stockMovements={stockMovements}
+          onDownloadJsonBackup={handleDownloadJsonBackup}
+          onImportJsonBackup={handleImportJsonBackup}
+          onRestoreAutoBackup={handleRestoreAutoBackup}
+          onPushToFirebase={handlePushToFirebase}
+          onPullFromFirebase={handlePullFromFirebase}
+          onResetAllData={async () => {
+            const confirmed = window.confirm(
+              '¿Seguro que quieres DEJAR TODO A CERO? Se borrarán todas las ambulancias, órdenes, preventivos, partes, repuestos y talleres tanto en este dispositivo como en Firebase.'
             );
-          })}
-          <button
-            type="button"
-            onClick={() => setMobileSidebarOpen(true)}
-            className="py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-slate-400 hover:text-slate-200 transition"
-          >
-            <div className="p-1.5 rounded-xl">
-              <Menu className="w-5 h-5" />
-            </div>
-            <span>Menú</span>
-          </button>
-        </div>
-      </nav>
+            if (!confirmed) return;
+            ambulancesRef.current = [];
+            checklistsRef.current = [];
+            setAmbulances([]);
+            setWorkshops([]);
+            setPreventiveSchedules([]);
+            setChecklists([]);
+            setWorkOrders([]);
+            setSpareParts([]);
+            setStockMovements([]);
+            setClosedReports([]);
+            setAuditLogs([]);
+            safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
+            if (cloudConfig.enabled && isOnline) {
+              const pid =
+                cloudConfig.firebaseProjectId ||
+                DEFAULT_FIREBASE_CONFIG.projectId;
+              const key =
+                cloudConfig.firebaseApiKey ||
+                DEFAULT_FIREBASE_CONFIG.apiKey;
+              await pushFleetStateToFirebase(
+                {
+                  updatedAt: new Date().toISOString(),
+                  updatedByRole: currentRole,
+                  ambulances: [],
+                  workshops: [],
+                  preventiveSchedules: [],
+                  checklists: [],
+                  workOrders: [],
+                  spareParts: [],
+                  stockMovements: [],
+                  auditLogs: [],
+                },
+                pid,
+                key
+              );
+              await publishPublicPlates([], pid, key);
+            }
+            dirtyKeysRef.current.clear();
+            savePendingSyncKeys([]);
+            setPendingSyncKeys([]);
+            setFirebaseStatusMsg('🧹 Todo dejado a cero (local y nube).');
+            setShowBackupModal(false);
+          }}
+          onClose={() => setShowBackupModal(false)}
+        />
+      )}
+
+      {showPinModal && (
+        <ManagerPinModal
+          onSuccess={() => {
+            setCurrentRole('Encargado');
+            setShowPinModal(false);
+          }}
+          onClose={() => setShowPinModal(false)}
+        />
+      )}
+
+      {showSyncDiagnostics && (
+        <SyncDiagnosticsModal
+          isOnline={isOnline}
+          realtimeLive={realtimeLive}
+          pendingKeys={pendingSyncKeys}
+          lastSyncedAt={cloudConfig.lastSyncedAt}
+          firebaseProjectId={
+            cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId
+          }
+          firebaseApiKey={
+            cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+          }
+          statusMessage={firebaseStatusMsg}
+          storageStats={storageStats}
+          isSyncing={isSyncingFirebase}
+          onRetrySyncNow={handlePushToFirebase}
+          onOpenBackupModal={() => setShowBackupModal(true)}
+          onClose={() => setShowSyncDiagnostics(false)}
+        />
+      )}
+
+      <MobileBottomNav
+        activeTab={activeTab}
+        onSelectTab={(tab) => setActiveTab(tab)}
+        onOpenMenu={() => setMobileSidebarOpen(true)}
+      />
 
       {/* Botón flotante global de Asistente IA */}
       <button

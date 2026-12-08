@@ -1,35 +1,35 @@
-# 📋 Hoja de Ruta de Mejoras (Roadmap) — AmbuFleet Gestión de Flota
+# 📋 Hoja de Ruta de Mejoras (Roadmap) — Ambu-lzflota Gestión de Flota
 
 - **Repositorio GitHub**: `https://github.com/Mahay78/gestion-ambulancias`
 - **Web App Móvil / Tablet (PWA)**: `https://mahay78.github.io/gestion-ambulancias/`
-- **Alcance de Negocio**: Gestión de flota de **21 ambulancias**, **2 usuarios** (`Encargado` y `Operador`), reparaciones en **talleres externos**, **almacén propio de repuestos** suministrados a talleres/vehículos y **cero campos económicos**.
+- **Alcance de Negocio**: Gestión de flota de **21 ambulancias**, **2 roles** (`Encargado` y `Operador`), partes rápidos desde unidades (`?modo=parte`), reparaciones en **talleres externos**, **almacén propio de repuestos** suministrados a talleres/vehículos y **cero campos económicos**.
 
 ---
 
-## ✅ Fases Completadas (Base Operativa Actual)
-- [x] **Fase 0**: PWA real con Service Worker offline (`public/sw.js`), backup automático con punto de restauración local, aviso de cuota de `localStorage`, compresión automática de fotos, flota de 21 ambulancias (`AMB-01` a `AMB-21`) y alertas de los 4 documentos reglamentarios (`ITV`, `Seguro`, `Certificado Técnico-Sanitario`, `Ficha Técnica`) a **30 / 15 / 7 días y vencidos**.
-- [x] **Fase 1**: Eliminación total de campos monetarios y de mecánicos internos; directorio de **Talleres Externos**, **Órdenes de Reparación Externas** (`Reportada → Asignada → En taller → Reparada → Cerrada`) con cálculo de días parado, informe del taller, garantía y suministro de repuestos propios; sincronización automática de disponibilidad (`Disponible` / `En taller` / `Fuera de servicio`) y selector de roles (`Encargado` / `Operador`).
-- [x] **Fase 2**: **Stock de repuestos sin costes** con ubicación simple de almacén y contacto de proveedor; registro trazable de movimientos (`Entrada`, `Salida a reparación`, `Salida a vehículo`, `Ajuste`) con notas y usuario; **Dotación a bordo obligatoria** con estado interactivo `OK / FALTA`; e **Historial / Línea temporal unificada por vehículo**.
+## ✅ Fases Completadas
+
+### Base Operativa (Fases 0–2)
+- [x] **Fase 0 — PWA y Documentación**: Service Worker offline (`public/sw.js`) con aviso de nueva versión disponible, backup automático con punto de restauración en IndexedDB, medidor de cuota, compresión automática de fotos, historial de renovación de documentos y alertas de `ITV`, `Seguro`, `Certificado Técnico-Sanitario` y `Ficha Técnica` a **30 / 15 / 7 días y vencidos**.
+- [x] **Fase 1 — Talleres Externos y Órdenes**: Eliminación total de campos monetarios; directorio de **Talleres Externos**, **Órdenes de Reparación Externas** (`Reportada → Asignada → En taller → Reparada → Cerrada`), informe de taller, garantía, albarán imprimible con firma de entrega de repuestos y sincronización automática de disponibilidad.
+- [x] **Fase 2 — Almacén, Dotación y Campa**: Stock de repuestos sin costes con categorías y SKU opcional, trazabilidad de movimientos, dotación a bordo `OK / FALTA`, mapa visual 360° de carrocería, panel visual de neumáticos y doble batería, etiquetas QR A4 (unidades y almacén), escáner de matrículas y códigos de barras/QR, exportación `.ICS` y notificaciones locales PWA.
+
+### Consolidación Técnica y Evolución (Plan Maestro)
+- [x] **Seguridad y Blindaje**: Reglas endurecidas en `firestore.rules` y `storage.rules` exigiendo Firebase Auth no anónimo (`isStaff()`), manteniendo lectura pública de `ambufleet_public` y creación validada de `ambufleet_unit_reports`; hashing PBKDF2 salado para PIN de Encargado (`src/utils/security.ts`) sin exponer el PIN inicial en UI/comentarios; token de `GOOGLE_DRIVE_SCRIPT.gs` migrado a `PropertiesService`.
+- [x] **Fiabilidad Offline-First y Escalabilidad**: Corrección del registro de cambios offline en cola persistente (`dirtyKeysRef`), limpieza de cola solo tras ACK de Firestore, merge determinista LWW por `updatedAt`/`deletedAt` con compactación de tombstones (`src/utils/syncMerge.ts`), externalización automática de fotos y firmas base64 de `checklists` y `workOrders` hacia Firebase Storage, reintento con backoff exponencial y debounce de backups/matrículas públicas.
+- [x] **Refactorización Modular y Bundle**: Extracción de `src/utils/fleetHydration.ts`, `src/utils/workshopStats.ts`, `src/constants/checklistTemplate.ts` (sacando ~1.000 líneas de fixtures demo del bundle de producción), `src/hooks/useDevicePreferences.ts`, `LoginScreen`, `ManagerPinModal`, `BackupAndSyncModal`, `SyncDiagnosticsModal`, `PwaUpdateBanner`, `IncomingUnitAlertBanner` y `MobileBottomNav`. Optimización de chunks en `vite.config.ts`.
+- [x] **Calidad, CI/CD y Operativa**: Quality gates en `.github/workflows/deploy.yml` (`npm ci`, `tsc --noEmit`, `npm test` antes del build), suite ampliada de tests Vitest, panel de **Diagnóstico de Sincronización**, ranking operativo de talleres con reincidencia ≤ 90 días y filtros rápidos (`Críticas`, `Con garantía`) en Pizarra.
 
 ---
 
-## 🚀 Próximas Mejoras Propuestas
+## 📌 Pasos de Despliegue Recomendados en Producción
 
-### 1. Sincronización Multiusuario y Seguridad (2 Usuarios: Encargado y Operador)
-- [ ] **1.1. Sincronización en Tiempo Real con Supabase (Offline-First)**: Conectar el adaptador preparado en `src/utils/storage.ts` a Supabase (PostgreSQL + Auth + Storage) para que los cambios del Operador en campa y del Encargado en oficina se sincronicen automáticamente entre dispositivos manteniendo caché offline.
-- [ ] **1.2. PIN Rápido de Seguridad para el Rol "Encargado"**: Código PIN de 4 dígitos al cambiar de `Operador` a `Encargado` para proteger bajas de unidades, edición de talleres externos y ajustes manuales de inventario.
+1. **Publicar reglas de Firebase**: Ejecutar `firebase deploy --only firestore:rules,storage` (o pegar `firestore.rules` y `storage.rules` en Firebase Console) y crear cuentas Email/Contraseña en Firebase Auth para `Encargado` y `Operador`.
+2. **Actualizar Apps Script**: Configurar `AMBUFLEET_SECRET_TOKEN` en *Configuración del proyecto → Propiedades de secuencia de comandos* y publicar una nueva versión del Web App con `GOOGLE_DRIVE_SCRIPT.gs`.
+3. **Cambiar PIN inicial**: Acceder como `Encargado` → *Herramientas → Backup y Nube* y guardar un PIN personalizado de 4 dígitos (almacenado con PBKDF2).
 
-### 2. Control de Talleres Externos, Garantías y Entrega de Repuestos
-- [ ] **2.1. Detector Automático de Reparaciones en Garantía**: Al abrir una nueva incidencia u orden externa, avisar si la ambulancia tuvo una intervención reciente en un taller externo con garantía vigente para reclamar la reparación sin cargo.
-- [ ] **2.2. Albarán PDF / Firma de Entrega de Repuestos Propios al Taller Externo**: Documento imprimible y firmable en pantalla específico para justificar las piezas de nuestro almacén entregadas a cada taller externo.
-- [ ] **2.3. Estadísticas Operativas de Talleres Externos (Sin Costes)**: Comparativa de talleres por tiempo medio de estancia (**días parado**), volumen de órdenes atendidas y cumplimiento de plazos.
+---
 
-### 3. Agilidad en Campa y Estado Visual de las 21 Ambulancias
-- [ ] **3.1. Generador de Etiquetas QR Imprimibles (A4) para las 21 Ambulancias**: Hoja lista para imprimir y pegar en el marco de puerta de `AMB-01` a `AMB-21` para abrir su ficha, dotación o reporte de incidencia escaneando con el móvil.
-- [ ] **3.2. Mapa Visual 360° de Carrocería y Lunas**: Esquema interactivo de las 5 vistas de la ambulancia (Frontal, Trasera, Lateral Izquierdo, Lateral Derecho y Techo/Puente Prioritario) para registrar estado exterior antes y después de entrar al taller externo.
-- [ ] **3.3. Panel Visual de Neumáticos (4 Ruedas + Repuesto) y Doble Batería**: Control por eje de profundidad de dibujo (`mm`), presión (`bar`) y estado de batería de arranque vs. batería AGM auxiliar de célula sanitaria.
-
-### 4. Alertas Proactivas de Vencimientos y Almacén
-- [ ] **4.1. Notificaciones Locales PWA de Vencimientos Críticos**: Aviso del navegador al iniciar el día cuando algún documento (`ITV`, `Seguro`, `Certificado Técnico-Sanitario`, `Ficha Técnica`) entre en la franja de **≤ 15 días**, **≤ 7 días** o **Vencido**.
-- [ ] **4.2. Exportación de Calendario `.ICS` (Google Calendar / Outlook / Apple)**: Descarga en 1 clic de todos los vencimientos documentales y preventivos de las 21 ambulancias para integrarlos en el calendario del móvil.
-- [ ] **4.3. Escáner de Código de Barras / QR en Almacén de Repuestos**: Lectura con la cámara del móvil o tablet para registrar entradas y salidas de repuestos hacia órdenes externas en segundos.
+## 🔮 Próximas Evoluciones Opcionales
+- [ ] Dividir subcomponentes internos de `FleetView.tsx` y `WorkOrdersView.tsx` para facilitar pruebas de UI con React Testing Library.
+- [ ] Añadir pruebas E2E con Playwright para flujos offline/online y envío de partes rápidos.
+- [ ] Migrar colecciones de alto crecimiento (`checklists`, `workOrders`, `stockMovements`) a subcolecciones paginadas por documento si el histórico supera cientos de registros anuales.

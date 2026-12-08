@@ -206,16 +206,195 @@ const stripInlineVehicleDocs = (items: unknown[]): unknown[] =>
     };
   });
 
+const FIRESTORE_DOC_SOFT_LIMIT_BYTES = 850_000;
+
+export const estimateJsonBytes = (value: unknown): number => {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).length;
+  } catch {
+    return 0;
+  }
+};
+
+export interface FirebaseAuthDiagnostics {
+  signedIn: boolean;
+  isAnonymous: boolean;
+  email: string | null;
+  uid: string | null;
+  projectId: string;
+}
+
+export const getFirebaseAuthDiagnostics = (
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): FirebaseAuthDiagnostics => {
+  try {
+    const { auth } = getFirebaseServices(projectId, apiKey);
+    const user = auth.currentUser;
+    return {
+      signedIn: Boolean(user),
+      isAnonymous: Boolean(user?.isAnonymous),
+      email: user?.email || null,
+      uid: user?.uid || null,
+      projectId,
+    };
+  } catch {
+    return {
+      signedIn: false,
+      isAnonymous: false,
+      email: null,
+      uid: null,
+      projectId,
+    };
+  }
+};
+
+const isDataImageUrl = (val: unknown): val is string =>
+  typeof val === 'string' && val.startsWith('data:image/');
+
+const uploadInlineMediaToStorage = async (
+  collectionName: string,
+  itemId: string,
+  fieldLabel: string,
+  dataUrl: string,
+  projectId: string,
+  apiKey: string
+): Promise<string> => {
+  try {
+    const { storage } = getFirebaseServices(projectId, apiKey);
+    const ext = dataUrl.startsWith('data:image/png') ? 'png' : 'jpg';
+    const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeField = fieldLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const path = `media/${collectionName}/${safeId}/${safeField}_${Date.now()}.${ext}`;
+    const fileRef = storageRef(storage, path);
+    await uploadString(fileRef, dataUrl, 'data_url');
+    return await getDownloadURL(fileRef);
+  } catch {
+    // Si Storage no está disponible o falla offline, mantener el dataUrl para no perder datos
+    return dataUrl;
+  }
+};
+
+const externalizeCollectionMedia = async (
+  collectionKey: FleetCollectionKey,
+  items: unknown[],
+  projectId: string,
+  apiKey: string
+): Promise<unknown[]> => {
+  if (collectionKey === 'ambulances') {
+    return stripInlineVehicleDocs(items);
+  }
+  if (collectionKey !== 'checklists' && collectionKey !== 'workOrders') {
+    return items;
+  }
+
+  const signatureFields = [
+    'inspectorSignature',
+    'workshopConformitySignature',
+    'partsDeliverySignature',
+  ] as const;
+
+  return Promise.all(
+    items.map(async (rawItem) => {
+      if (!rawItem || typeof rawItem !== 'object') return rawItem;
+      const item = { ...(rawItem as Record<string, unknown>) };
+      const itemId = String(item.id || `item_${Date.now()}`);
+
+      if (Array.isArray(item.photos)) {
+        item.photos = await Promise.all(
+          item.photos.map(async (photo, idx) =>
+            isDataImageUrl(photo)
+              ? uploadInlineMediaToStorage(
+                  collectionKey,
+                  itemId,
+                  `photo_${idx}`,
+                  photo,
+                  projectId,
+                  apiKey
+                )
+              : photo
+          )
+        );
+      }
+
+      if (collectionKey === 'checklists' && Array.isArray(item.items)) {
+        item.items = await Promise.all(
+          item.items.map(async (sub, idx) => {
+            if (!sub || typeof sub !== 'object') return sub;
+            const subObj = sub as Record<string, unknown>;
+            if (!isDataImageUrl(subObj.photoUrl)) return sub;
+            const url = await uploadInlineMediaToStorage(
+              collectionKey,
+              itemId,
+              `item_${idx}`,
+              subObj.photoUrl,
+              projectId,
+              apiKey
+            );
+            return { ...subObj, photoUrl: url };
+          })
+        );
+      }
+
+      for (const field of signatureFields) {
+        if (isDataImageUrl(item[field])) {
+          item[field] = await uploadInlineMediaToStorage(
+            collectionKey,
+            itemId,
+            field,
+            item[field] as string,
+            projectId,
+            apiKey
+          );
+        }
+      }
+
+      return item;
+    })
+  );
+};
+
+const retryWithBackoff = async <T>(
+  fn: () => Promise<T>,
+  retries = 2,
+  baseDelayMs = 600
+): Promise<T> => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : '';
+      const isPermissionOrQuota =
+        msg.includes('permission') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('exceeds');
+      if (isPermissionOrQuota || attempt === retries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, baseDelayMs * Math.pow(2, attempt)));
+    }
+  }
+  throw lastError;
+};
+
 /**
  * Sube el estado dividido en documentos independientes dentro de `ambufleet_sync`
  * para evitar el límite de 1 MB de un único documento y permitir sincronización granular.
+ * Externaliza automáticamente fotos y firmas base64 a Firebase Storage.
  */
 export const pushFleetStateToFirebase = async (
   payload: FirebaseFleetPayload,
   projectId = DEFAULT_FIREBASE_CONFIG.projectId,
   apiKey = DEFAULT_FIREBASE_CONFIG.apiKey,
   onlyKeys?: FleetCollectionKey[]
-): Promise<{ ok: boolean; timestamp: string; error?: string }> => {
+): Promise<{
+  ok: boolean;
+  timestamp: string;
+  warning?: string;
+  error?: string;
+}> => {
   try {
     const { db } = getFirebaseServices(projectId, apiKey);
     await ensureFirebaseAuthSession(projectId, apiKey);
@@ -223,28 +402,49 @@ export const pushFleetStateToFirebase = async (
     const keysToPush =
       onlyKeys && onlyKeys.length > 0 ? onlyKeys : [...FLEET_COLLECTION_KEYS];
 
+    const warnings: string[] = [];
+
     await Promise.all(
-      keysToPush.map((key) => {
+      keysToPush.map(async (key) => {
         const rawItems = payload[key] || [];
-        const items =
-          key === 'ambulances' ? stripInlineVehicleDocs(rawItems) : rawItems;
-        return setDoc(doc(db, 'ambufleet_sync', key), {
+        const items = await externalizeCollectionMedia(
+          key,
+          rawItems,
+          projectId,
+          apiKey
+        );
+        const docPayload = {
           items,
           updatedAt: payload.updatedAt,
           updatedByRole: payload.updatedByRole,
           clientId: LOCAL_CLIENT_ID,
-        });
+        };
+        const bytes = estimateJsonBytes(docPayload);
+        if (bytes > FIRESTORE_DOC_SOFT_LIMIT_BYTES) {
+          warnings.push(
+            `Colección "${key}" cerca del límite de 1 MB (${Math.round(bytes / 1024)} KB).`
+          );
+        }
+        return retryWithBackoff(() =>
+          setDoc(doc(db, 'ambufleet_sync', key), docPayload)
+        );
       })
     );
 
-    await setDoc(doc(db, 'ambufleet_sync', 'meta'), {
-      updatedAt: payload.updatedAt,
-      updatedByRole: payload.updatedByRole,
-      clientId: LOCAL_CLIENT_ID,
-      schemaVersion: 2,
-    });
+    await retryWithBackoff(() =>
+      setDoc(doc(db, 'ambufleet_sync', 'meta'), {
+        updatedAt: payload.updatedAt,
+        updatedByRole: payload.updatedByRole,
+        clientId: LOCAL_CLIENT_ID,
+        schemaVersion: 3,
+      })
+    );
 
-    return { ok: true, timestamp: payload.updatedAt };
+    return {
+      ok: true,
+      timestamp: payload.updatedAt,
+      warning: warnings.length > 0 ? warnings.join(' ') : undefined,
+    };
   } catch (err) {
     return {
       ok: false,

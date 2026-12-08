@@ -1,9 +1,16 @@
-// Pegar este código en https://script.google.com desde la cuenta flotaambulz@gmail.com
-// IMPORTANTE: Cambia 'CAMBIAR_POR_TU_TOKEN_SECRETO' por una clave privada tuya
+// Pegar este código en https://script.google.com desde la cuenta de flota
+// IMPORTANTE: En Apps Script -> Configuración del proyecto -> Propiedades de secuencia de comandos,
+// añade la propiedad:
+//   AMBUFLEET_SECRET_TOKEN = <tu_clave_privada_larga>
 // y pon esa misma clave en Ambu-lzflota -> Backup -> Token Secreto Drive/Email.
 // Luego: Implementar -> Gestionar implementaciones -> Editar (lápiz) -> Nueva versión -> Implementar
 
-var SECRET_TOKEN = 'CAMBIAR_POR_TU_TOKEN_SECRETO';
+function getConfiguredSecretToken() {
+  return (
+    PropertiesService.getScriptProperties().getProperty('AMBUFLEET_SECRET_TOKEN') ||
+    ''
+  );
+}
 
 function getOrCreateRootFolder() {
   var rootName = 'Ambu-lzflota';
@@ -16,7 +23,17 @@ function getOrCreateRootFolder() {
 function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
-    if (!payload.token || payload.token !== SECRET_TOKEN) {
+    var secretToken = getConfiguredSecretToken();
+    if (!secretToken) {
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: false,
+          error:
+            'Configura AMBUFLEET_SECRET_TOKEN en Propiedades de secuencia de comandos de Apps Script.',
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (!payload.token || payload.token !== secretToken) {
       return ContentService.createTextOutput(
         JSON.stringify({ ok: false, error: 'Token secreto inválido o no configurado.' })
       ).setMimeType(ContentService.MimeType.JSON);
