@@ -260,6 +260,39 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 2c. Búsqueda de código de barras EAN/UPC sin bloqueos CORS en navegador
+    if (payload.action === 'lookup_barcode' && payload.code) {
+      var cleanCode = String(payload.code).replace(/\D/g, '');
+      if (cleanCode.length >= 8 && cleanCode.length <= 14) {
+        try {
+          var upcResp = UrlFetchApp.fetch(
+            'https://api.upcitemdb.com/prod/trial/lookup?upc=' + encodeURIComponent(cleanCode),
+            { muteHttpExceptions: true }
+          );
+          if (upcResp.getResponseCode() === 200) {
+            var upcJson = JSON.parse(upcResp.getContentText());
+            if (upcJson && upcJson.items && upcJson.items.length > 0) {
+              var firstItem = upcJson.items[0];
+              return ContentService.createTextOutput(
+                JSON.stringify({
+                  ok: true,
+                  found: true,
+                  title: firstItem.title || '',
+                  brand: firstItem.brand || '',
+                  category: firstItem.category || '',
+                })
+              ).setMimeType(ContentService.MimeType.JSON);
+            }
+          }
+        } catch (lookupErr) {
+          // continuar y responder found: false
+        }
+      }
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: true, found: false })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 3. Subida de archivos/fotos/backups organizados por subcarpeta
     var targetFolder = rootFolder;
     if (payload.subfolder) {

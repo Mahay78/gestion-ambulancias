@@ -2219,10 +2219,110 @@ export function App() {
 
   // --- Handlers Inventario de Repuestos ---
   const handleAddSparePart = (partData: Omit<SparePart, 'id'>) => {
-    setSpareParts((prev) => [
-      ...prev,
-      { ...partData, id: `part-${Date.now()}` },
-    ]);
+    const nowIso = new Date().toISOString();
+    const created: SparePart = {
+      ...partData,
+      id: `part-${Date.now()}`,
+      updatedAt: nowIso,
+    };
+    setSpareParts((prev) => [...prev, created]);
+    logAudit(
+      'Alta repuesto',
+      `${created.sku} • ${created.name}`,
+      `Stock inicial: ${created.stockQuantity} uds. (${created.warehouseLocation})`
+    );
+  };
+
+  const handleUpdateSparePart = (updated: SparePart) => {
+    const prevPart = spareParts.find((p) => p.id === updated.id);
+    const nowIso = new Date().toISOString();
+    setSpareParts((prev) =>
+      prev.map((p) =>
+        p.id === updated.id ? { ...updated, updatedAt: nowIso } : p
+      )
+    );
+    // Sincronizar nombre y categoría si el repuesto forma parte de dotación a bordo
+    if (
+      prevPart &&
+      (prevPart.name !== updated.name || prevPart.category !== updated.category)
+    ) {
+      setAmbulances((prev) =>
+        prev.map((amb) =>
+          amb.onboardParts.some((op) => op.partId === updated.id)
+            ? {
+                ...amb,
+                updatedAt: nowIso,
+                onboardParts: amb.onboardParts.map((op) =>
+                  op.partId === updated.id
+                    ? { ...op, partName: updated.name, category: updated.category }
+                    : op
+                ),
+              }
+            : amb
+        )
+      );
+    }
+    if (prevPart && prevPart.stockQuantity !== updated.stockQuantity) {
+      const delta = updated.stockQuantity - prevPart.stockQuantity;
+      recordStockMovement(
+        updated,
+        'Ajuste',
+        delta,
+        `Almacén (${updated.warehouseLocation})`,
+        `${currentRole} de Flota`,
+        `Edición ficha repuesto (${prevPart.stockQuantity} → ${updated.stockQuantity} uds.)`
+      );
+    }
+    logAudit(
+      'Edición repuesto',
+      `${updated.sku} • ${updated.name}`,
+      `Ubicación: ${updated.warehouseLocation} | Mín: ${updated.minStockAlert}`
+    );
+  };
+
+  const handleDeleteSparePart = (partId: string) => {
+    const part = spareParts.find((p) => p.id === partId);
+    if (!part) return;
+    setSpareParts((prev) => prev.filter((p) => p.id !== partId));
+    logAudit(
+      'Baja repuesto',
+      `${part.sku} • ${part.name}`,
+      `Eliminado del almacén (último stock: ${part.stockQuantity} uds.)`
+    );
+  };
+
+  const handleSetPhysicalStockCount = (
+    partId: string,
+    realCount: number,
+    notes?: string
+  ) => {
+    const part = spareParts.find((p) => p.id === partId);
+    if (!part) return;
+    const targetQty = Math.max(0, Math.round(realCount));
+    const delta = targetQty - part.stockQuantity;
+    if (delta === 0) return;
+    const nowIso = new Date().toISOString();
+    recordStockMovement(
+      part,
+      'Ajuste',
+      delta,
+      `Almacén (${part.warehouseLocation})`,
+      `${currentRole} de Flota`,
+      notes?.trim() ||
+        `Recuento físico inventario (${part.stockQuantity} → ${targetQty} uds.)`
+    );
+    setSpareParts((prev) =>
+      prev.map((p) =>
+        p.id === partId
+          ? { ...p, stockQuantity: targetQty, updatedAt: nowIso }
+          : p
+      )
+    );
+    logAudit(
+      'Recuento inventario',
+      `${part.sku} • ${part.name}`,
+      `${part.stockQuantity} → ${targetQty} uds. (${delta > 0 ? `+${delta}` : delta})`
+    );
   };
 
   const handleUpdatePartStock = (
@@ -2252,7 +2352,9 @@ export function App() {
     );
     setSpareParts((prev) =>
       prev.map((p) =>
-        p.id === partId ? { ...p, stockQuantity: nextQty } : p
+        p.id === partId
+          ? { ...p, stockQuantity: nextQty, updatedAt: new Date().toISOString() }
+          : p
       )
     );
   };
@@ -3629,8 +3731,14 @@ export function App() {
           <PartsInventoryView
             spareParts={spareParts}
             ambulances={ambulances}
+            workshops={workshops}
+            workOrders={workOrders}
             stockMovements={stockMovements}
+            currentRole={currentRole}
             onAddSparePart={handleAddSparePart}
+            onUpdateSparePart={handleUpdateSparePart}
+            onDeleteSparePart={handleDeleteSparePart}
+            onSetPhysicalStockCount={handleSetPhysicalStockCount}
             onUpdatePartStock={handleUpdatePartStock}
             onRecordCustomMovement={handleRecordCustomMovement}
             onRestockVehiclePart={handleRestockVehiclePart}
