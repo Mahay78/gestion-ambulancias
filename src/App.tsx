@@ -3800,6 +3800,23 @@ export function App() {
               handleUpdateWorkOrderStatus(woId, 'Cerrada')
             }
             onCloseWorkOrderWithDetails={handleCloseWorkOrderFromPizarra}
+            currentRole={currentRole}
+            onSubmitQuickInspection={(checklistData) => {
+              handleSubmitChecklist(checklistData, false, {});
+              const ambTarget = ambulances.find(
+                (a) => a.id === checklistData.ambulanceId
+              );
+              const faultCount = checklistData.items.filter(
+                (i) => i.status !== 'OK'
+              ).length;
+              logAudit(
+                'Revisión rápida Pizarra',
+                ambTarget ? `${ambTarget.code} (${ambTarget.plate})` : checklistData.ambulanceId,
+                faultCount === 0
+                  ? 'Todo OK'
+                  : `${faultCount} incidencia(s) enviadas a Pizarra`
+              );
+            }}
             closedReports={closedReports}
           />
         )}

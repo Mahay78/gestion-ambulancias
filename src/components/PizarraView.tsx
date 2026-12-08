@@ -23,6 +23,8 @@ import {
 } from '../utils/pizarraWorkOrderHelpers';
 import { QuickSendToWorkshopModal } from './modals/QuickSendToWorkshopModal';
 import { QuickCloseWorkOrderModal } from './modals/QuickCloseWorkOrderModal';
+import { QuickInspectionModal } from './modals/QuickInspectionModal';
+import { getLastInspectionSummary } from '../constants/quickInspectionTemplate';
 import {
   LayoutGrid,
   CheckCircle2,
@@ -338,6 +340,8 @@ interface PizarraViewProps {
     warranty: string,
     markAmbulanceAvailable: boolean
   ) => void;
+  onSubmitQuickInspection?: (checklist: Omit<FleetChecklist, 'id'>) => void;
+  currentRole?: string;
   closedReports?: ClosedReportRecord[];
 }
 
@@ -359,6 +363,8 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   onCloseChecklistReport,
   onCloseWorkOrder,
   onCloseWorkOrderWithDetails,
+  onSubmitQuickInspection,
+  currentRole = 'Encargado',
   closedReports = [],
 }) => {
   const today = getLocalDateString();
@@ -397,6 +403,9 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     woCode?: string;
   } | null>(null);
   const [showQuickSendModal, setShowQuickSendModal] = useState<boolean>(false);
+  const [showQuickInspectionModal, setShowQuickInspectionModal] =
+    useState<boolean>(false);
+  const [inspectionNotice, setInspectionNotice] = useState<string>('');
   const [closingWo, setClosingWo] = useState<WorkOrder | null>(null);
   const [inlinePartWoId, setInlinePartWoId] = useState<string | null>(null);
   const [inlinePartId, setInlinePartId] = useState<string>('');
@@ -413,8 +422,10 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     setShowPartsPicker(false);
     setAttachPartsDraft([]);
     setSentWoNotice(null);
+    setInspectionNotice('');
     setInlinePartWoId(null);
     setShowQuickSendModal(false);
+    setShowQuickInspectionModal(false);
   }, [selectedAmbId]);
 
   const availableWarehouseParts = useMemo(
@@ -434,6 +445,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       const openWos = workOrders.filter(
         (w) => w.ambulanceId === amb.id && w.status !== 'Cerrada'
       );
+      const lastInspection = getLastInspectionSummary(amb.id, checklists, today);
       const manualPending = (amb.boardTasks || []).filter((t) => !t.done);
       const criticalCount = autoTodos.filter(
         (t) => t.urgency === 'critical'
@@ -446,6 +458,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
         amb,
         autoTodos,
         openWos,
+        lastInspection,
         manualTasks: amb.boardTasks || [],
         criticalCount,
         totalPending,
@@ -675,7 +688,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Tablero / Pizarra de Unidades */}
         <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {filteredSummaries.map(({ amb, openWos, criticalCount, totalPending }) => {
+          {filteredSummaries.map(({ amb, openWos, lastInspection, criticalCount, totalPending }) => {
             const isSelected = activeUnit?.amb.id === amb.id;
             const primaryOpenWo =
               openWos.find((w) => w.status === 'En taller') || openWos[0];
@@ -751,6 +764,17 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                       {primaryDays === 0 ? 'hoy' : `${primaryDays}d`}
                     </div>
                   )}
+                  {!primaryOpenWo &&
+                    lastInspection &&
+                    lastInspection.daysAgo === 0 && (
+                      <div
+                        className={`mt-1 text-[10px] font-bold truncate ${
+                          isSelected ? 'text-emerald-300' : 'text-emerald-700'
+                        }`}
+                      >
+                        ✓ Rev. hoy
+                      </div>
+                    )}
                 </div>
               </button>
             );
@@ -760,9 +784,9 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
         {/* Lista de Cosas por Hacer de la Unidad Seleccionada */}
         {activeUnit && (
           <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="px-5 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 py-4 sm:px-5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2.5">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-extrabold">
                     {activeUnit.amb.code} — {activeUnit.amb.plate}
                   </h3>
@@ -773,20 +797,39 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                 <p className="text-xs text-slate-300">
                   {activeUnit.amb.brand} {activeUnit.amb.model} •{' '}
                   {activeUnit.amb.mileage.toLocaleString()} km
+                  {activeUnit.lastInspection && (
+                    <span className="ml-1.5 text-emerald-300 font-semibold">
+                      •{' '}
+                      {activeUnit.lastInspection.daysAgo === 0
+                        ? 'Rev. hoy'
+                        : `Rev. hace ${activeUnit.lastInspection.daysAgo}d`}
+                    </span>
+                  )}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-300">
                   Pendientes:{' '}
                   <strong className="text-white text-sm">
                     {activeUnit.totalPending}
                   </strong>
                 </span>
+                {onSubmitQuickInspection && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickInspectionModal(true)}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px]"
+                    title="Revisión rápida de campa (los fallos caen directo a Pizarra)"
+                  >
+                    <ClipboardCheck className="w-4 h-4" />
+                    Revisar
+                  </button>
+                )}
                 {onSendSelectedBreakdownsToWorkOrder && (
                   <button
                     type="button"
                     onClick={() => setShowQuickSendModal(true)}
-                    className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition"
+                    className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px]"
                     title="Crear o ampliar orden de taller en 1 paso"
                   >
                     <Wrench className="w-3.5 h-3.5" />
@@ -796,7 +839,20 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               </div>
             </div>
 
-            <div className="p-5 space-y-5 text-xs">
+            <div className="p-4 sm:p-5 space-y-5 text-xs">
+              {inspectionNotice && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs">{inspectionNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setInspectionNotice('')}
+                    className="text-emerald-700 hover:text-emerald-950 p-1"
+                    aria-label="Cerrar aviso"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {(() => {
                 const warranties = detectActiveWarranties(
                   activeUnit.amb.id,
@@ -1823,6 +1879,22 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               woCode: closingWo.code,
             });
             setClosingWo(null);
+          }}
+        />
+      )}
+      {showQuickInspectionModal && activeUnit && onSubmitQuickInspection && (
+        <QuickInspectionModal
+          ambulance={activeUnit.amb}
+          inspectorLabel={`${currentRole} de Flota`}
+          onClose={() => setShowQuickInspectionModal(false)}
+          onSave={(checklistData, faultCount) => {
+            onSubmitQuickInspection(checklistData);
+            setShowQuickInspectionModal(false);
+            setInspectionNotice(
+              faultCount === 0
+                ? `✅ Revisión rápida guardada para ${activeUnit.amb.code}: Todo OK.`
+                : `✅ Revisión guardada para ${activeUnit.amb.code}: ${faultCount} incidencia(s) añadidas a Pizarra.`
+            );
           }}
         />
       )}
