@@ -179,6 +179,7 @@ import {
   PizarraPartDraft,
   appendItemsToWorkOrderDescription,
 } from './utils/pizarraWorkOrderHelpers';
+import { AiProposedAction } from './utils/aiCopilot';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { ManagerPinModal } from './components/modals/ManagerPinModal';
 import { BackupAndSyncModal } from './components/modals/BackupAndSyncModal';
@@ -1846,6 +1847,121 @@ export function App() {
     }
   };
 
+  const handleExecuteAiAction = (
+    action: AiProposedAction
+  ): { ok: boolean; message: string } => {
+    if (action.requiresManager && currentRole !== 'Encargado') {
+      return {
+        ok: false,
+        message: 'Esta acción requiere rol de Encargado.',
+      };
+    }
+
+    const today = getLocalDateString();
+
+    if (action.type === 'add_pizarra_note') {
+      const amb = ambulances.find((a) => a.id === action.ambulanceId);
+      if (!amb) {
+        return { ok: false, message: 'No se encontró la ambulancia.' };
+      }
+      const nextTask: BoardTask = {
+        id: `bt-ai-${Date.now()}`,
+        text: action.text,
+        done: false,
+        createdAt: today,
+      };
+      handleUpdateBoardTasks(amb.id, [nextTask, ...(amb.boardTasks || [])]);
+      logAudit('Nota Pizarra (IA)', amb.code, action.text);
+      return {
+        ok: true,
+        message: `Nota añadida a la Pizarra de ${amb.code}.`,
+      };
+    }
+
+    if (action.type === 'update_mileage') {
+      const amb = ambulances.find((a) => a.id === action.ambulanceId);
+      if (!amb) {
+        return { ok: false, message: 'No se encontró la ambulancia.' };
+      }
+      handleUpdateMileage(amb.id, action.mileage);
+      logAudit(
+        'Kilometraje actualizado (IA)',
+        amb.code,
+        `${action.mileage.toLocaleString()} km`
+      );
+      return {
+        ok: true,
+        message: `${amb.code} actualizada a ${action.mileage.toLocaleString()} km.`,
+      };
+    }
+
+    if (action.type === 'create_work_order') {
+      const syntheticItem: PizarraTodoItem = {
+        id: `ai-wo-${Date.now()}`,
+        category: 'Checklist / Parte',
+        urgency:
+          action.priority === 'Crítica (Urgente)' ? 'critical' : 'warning',
+        title: action.title,
+        detail: `Creada por Copiloto IA (${today})`,
+        targetTab: 'workorders',
+      };
+      const res = handleSendSelectedBreakdownsToWorkOrder(
+        action.ambulanceId,
+        action.workshopId,
+        [syntheticItem],
+        action.priority,
+        action.initialStatus
+      );
+      if (!res) {
+        return { ok: false, message: 'No se pudo crear la orden de taller.' };
+      }
+      return {
+        ok: true,
+        message: `Orden ${res.code} creada para ${action.ambulanceCode} (${action.workshopName}).`,
+      };
+    }
+
+    if (action.type === 'attach_part_to_wo') {
+      const part = spareParts.find((p) => p.id === action.partId);
+      const wo = workOrders.find((w) => w.id === action.workOrderId);
+      if (!part || !wo) {
+        return { ok: false, message: 'Orden o repuesto no encontrado.' };
+      }
+      if (part.stockQuantity < action.quantity) {
+        return {
+          ok: false,
+          message: `Stock insuficiente para ${part.name} (disponible: ${part.stockQuantity} uds.).`,
+        };
+      }
+      handleAddPartToWorkOrder(wo.id, part.id, action.quantity);
+      return {
+        ok: true,
+        message: `Descontado(s) ${action.quantity}× ${part.name} para ${wo.code}.`,
+      };
+    }
+
+    if (action.type === 'close_work_order') {
+      const wo = workOrders.find((w) => w.id === action.workOrderId);
+      if (!wo) {
+        return { ok: false, message: 'No se encontró la orden de taller.' };
+      }
+      handleCloseWorkOrderFromPizarra(
+        wo.id,
+        action.workshopReport,
+        action.warranty,
+        action.markAvailable
+      );
+      return {
+        ok: true,
+        message: `Orden ${wo.code} cerrada${
+          action.markAvailable ? ' y unidad marcada Disponible' : ''
+        }.`,
+      };
+    }
+
+    return { ok: false, message: 'Acción no reconocida.' };
+  };
+
   // --- Handlers Mantenimiento Preventivo ---
   const handleAddSchedule = (sched: Omit<PreventiveSchedule, 'id'>) => {
     setPreventiveSchedules((prev) => [
@@ -3371,6 +3487,15 @@ export function App() {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
             <button
               type="button"
+              onClick={() => setShowAiModal(true)}
+              title="Abrir Copiloto IA"
+              className="md:hidden h-9 px-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-xs"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>IA</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowGlobalSearch(true)}
               title="Búsqueda global en toda la flota"
               className="hidden sm:flex h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold items-center justify-center gap-1.5 border border-slate-700 transition"
@@ -4109,19 +4234,36 @@ export function App() {
 
       <MobileBottomNav
         activeTab={activeTab}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        currentRole={currentRole}
+        criticalCount={
+          ambulances.filter((amb) =>
+            collectUnitTodos(
+              amb,
+              workOrders,
+              checklists,
+              preventiveSchedules,
+              getLocalDateString()
+            ).some((t) => t.urgency === 'critical')
+          ).length
+        }
+        openOrdersCount={workOrders.filter((w) => w.status !== 'Cerrada').length}
+        onSelectTab={(tab) => {
+          if (tab === 'workorders') setOrdersSubTab('orders');
+          if (tab === 'fleet') setFleetSubTab('vehicles');
+          setActiveTab(tab);
+        }}
         onOpenMenu={() => setMobileSidebarOpen(true)}
       />
 
-      {/* Botón flotante global de Asistente IA */}
+      {/* Botón flotante global de Copiloto IA (solo tablet/escritorio; en móvil va en la cabecera para no tapar controles) */}
       <button
         type="button"
         onClick={() => setShowAiModal(true)}
-        title="Abrir Asistente IA de Flota (Gratis)"
-        className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-40 w-12 h-12 sm:w-auto sm:h-auto sm:px-4 sm:py-3 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden"
+        title="Abrir Copiloto IA de Flota"
+        className="hidden md:flex fixed bottom-5 right-5 z-40 px-4 py-3 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden"
       >
-        <Sparkles className="w-5 h-5 sm:w-4 sm:h-4" />
-        <span className="hidden sm:inline">Asistente IA</span>
+        <Sparkles className="w-4 h-4" />
+        <span>Copiloto IA</span>
       </button>
 
       {showAiModal && (
@@ -4135,6 +4277,7 @@ export function App() {
               preventiveSchedules,
               spareParts,
             }}
+            currentRole={currentRole}
             cloudSyncEnabled={cloudConfig.enabled}
             onSaveSharedGeminiKey={(newKey) =>
               saveSharedGeminiApiKeyToFirebase(
@@ -4144,6 +4287,7 @@ export function App() {
                 cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
               )
             }
+            onExecuteAiAction={handleExecuteAiAction}
             onClose={() => setShowAiModal(false)}
           />
         </Suspense>

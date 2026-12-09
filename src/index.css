@@ -9,13 +9,15 @@
   }
 
   body {
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
     overscroll-behavior-y: contain;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
 
   button,
   select,
   input,
+  textarea,
   label {
     touch-action: manipulation;
   }
@@ -48,6 +50,7 @@
   button[class*='bg-emerald-']:not(:disabled),
   button[class*='bg-rose-']:not(:disabled),
   button[class*='bg-amber-']:not(:disabled),
+  button[class*='bg-indigo-']:not(:disabled),
   button[class*='bg-slate-900']:not(:disabled) {
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
   }
@@ -56,9 +59,30 @@
   button[class*='bg-emerald-']:not(:disabled):hover,
   button[class*='bg-rose-']:not(:disabled):hover,
   button[class*='bg-amber-']:not(:disabled):hover,
+  button[class*='bg-indigo-']:not(:disabled):hover,
   button[class*='bg-slate-900']:not(:disabled):hover {
     box-shadow: 0 4px 10px -2px rgba(15, 23, 42, 0.22);
   }
+}
+
+/* Micro-animación suave de entrada para paneles y modales */
+@keyframes ambufleetFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-panel-in {
+  animation: ambufleetFadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Utilidades para ocultar barra de scroll manteniendo desplazamiento táctil suave en móvil/tablet */
@@ -83,26 +107,159 @@ html.large-text-ui {
   font-size: 112%;
 }
 
-/* Modo oscuro de campa para guardias nocturnas */
+/* ============================================================================
+   Modo nocturno nativo de campa (sin filter: invert, mantiene cabeceras oscuras
+   y colores semafóricos nítidos con rendimiento óptimo en móvil y tablet)
+   ============================================================================ */
 html.dark-campa {
-  filter: invert(0.91) hue-rotate(180deg);
+  color-scheme: dark;
   background-color: #0b1120;
 }
-html.dark-campa img,
-html.dark-campa video,
-html.dark-campa canvas,
-html.dark-campa .no-dark-invert {
-  filter: invert(1) hue-rotate(180deg);
+
+html.dark-campa body {
+  background-color: #0b1120 !important;
+  color: #f1f5f9 !important;
+}
+
+/* Superficies claras -> superficies oscuras elevadas */
+html.dark-campa .bg-slate-100,
+html.dark-campa .bg-slate-50,
+html.dark-campa .bg-slate-50\/70,
+html.dark-campa .bg-slate-50\/80 {
+  background-color: #0f172a !important;
+}
+
+html.dark-campa .bg-white,
+html.dark-campa .bg-white\/90,
+html.dark-campa .bg-white\/70 {
+  background-color: #162033 !important;
+}
+
+html.dark-campa .bg-slate-200 {
+  background-color: #1e293b !important;
+}
+
+/* Bordes */
+html.dark-campa .border-slate-100,
+html.dark-campa .border-slate-200,
+html.dark-campa .border-slate-300 {
+  border-color: #2c3a52 !important;
+}
+
+/* Textos neutros */
+html.dark-campa .text-slate-900,
+html.dark-campa .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+
+html.dark-campa .text-slate-700,
+html.dark-campa .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+html.dark-campa .text-slate-500,
+html.dark-campa .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+/* Tintes semánticos suaves en modo noche (manteniendo contraste alto) */
+html.dark-campa .bg-rose-50,
+html.dark-campa .bg-rose-50\/70,
+html.dark-campa .bg-rose-50\/90 {
+  background-color: rgba(136, 19, 55, 0.34) !important;
+}
+html.dark-campa .border-rose-200,
+html.dark-campa .border-rose-300 {
+  border-color: rgba(244, 63, 94, 0.45) !important;
+}
+html.dark-campa .text-rose-800,
+html.dark-campa .text-rose-900,
+html.dark-campa .text-rose-950 {
+  color: #fecdd3 !important;
+}
+
+html.dark-campa .bg-amber-50,
+html.dark-campa .bg-amber-50\/50,
+html.dark-campa .bg-amber-50\/60,
+html.dark-campa .bg-amber-50\/70,
+html.dark-campa .bg-amber-50\/90 {
+  background-color: rgba(120, 53, 15, 0.34) !important;
+}
+html.dark-campa .border-amber-200,
+html.dark-campa .border-amber-300 {
+  border-color: rgba(245, 158, 11, 0.45) !important;
+}
+html.dark-campa .text-amber-800,
+html.dark-campa .text-amber-900,
+html.dark-campa .text-amber-950 {
+  color: #fde68a !important;
+}
+
+html.dark-campa .bg-emerald-50,
+html.dark-campa .bg-emerald-50\/80 {
+  background-color: rgba(6, 78, 59, 0.36) !important;
+}
+html.dark-campa .bg-emerald-100 {
+  background-color: rgba(6, 95, 70, 0.55) !important;
+}
+html.dark-campa .border-emerald-200,
+html.dark-campa .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.45) !important;
+}
+html.dark-campa .text-emerald-700,
+html.dark-campa .text-emerald-800,
+html.dark-campa .text-emerald-900,
+html.dark-campa .text-emerald-950 {
+  color: #a7f3d0 !important;
+}
+
+html.dark-campa .bg-blue-50,
+html.dark-campa .bg-blue-50\/50,
+html.dark-campa .bg-blue-50\/60,
+html.dark-campa .bg-blue-50\/80,
+html.dark-campa .bg-indigo-50,
+html.dark-campa .bg-indigo-50\/80 {
+  background-color: rgba(30, 58, 138, 0.34) !important;
+}
+html.dark-campa .border-blue-200,
+html.dark-campa .border-blue-300,
+html.dark-campa .border-indigo-200 {
+  border-color: rgba(96, 165, 250, 0.45) !important;
+}
+html.dark-campa .text-blue-700,
+html.dark-campa .text-blue-800,
+html.dark-campa .text-blue-900,
+html.dark-campa .text-blue-950,
+html.dark-campa .text-indigo-700,
+html.dark-campa .text-indigo-900,
+html.dark-campa .text-indigo-950 {
+  color: #bfdbfe !important;
+}
+
+/* Formularios nativos oscuros */
+html.dark-campa input:not([type='checkbox']):not([type='radio']),
+html.dark-campa select,
+html.dark-campa textarea {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+
+html.dark-campa input::placeholder,
+html.dark-campa textarea::placeholder {
+  color: #64748b;
+}
+
+html.dark-campa option {
+  background-color: #0f172a;
+  color: #f1f5f9;
 }
 
 @media print {
-  html.dark-campa {
-    filter: none !important;
-  }
-  html.dark-campa img,
-  html.dark-campa video,
-  html.dark-campa canvas {
-    filter: none !important;
+  html.dark-campa,
+  html.dark-campa body {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
   }
 }
 

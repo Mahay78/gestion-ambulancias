@@ -12,6 +12,7 @@ import {
 import { VoiceDictationButton } from '../VoiceDictationButton';
 import { compressImageFile } from '../../utils/imageCompression';
 import { getLocalDateString } from '../../utils/dateUtils';
+import { readDashboardClusterWithAi } from '../../utils/aiCopilot';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   X,
   Gauge,
   OctagonAlert,
+  Sparkles,
 } from 'lucide-react';
 
 interface QuickInspectionModalProps {
@@ -49,6 +51,8 @@ export const QuickInspectionModal: React.FC<QuickInspectionModalProps> = ({
   const [generalNote, setGeneralNote] = useState<string>('');
   const [immobilizeUnit, setImmobilizeUnit] = useState<boolean>(false);
   const [photoBusyId, setPhotoBusyId] = useState<string | null>(null);
+  const [clusterBusy, setClusterBusy] = useState<boolean>(false);
+  const [clusterMsg, setClusterMsg] = useState<string>('');
 
   const stats = useMemo(() => {
     let ok = 0;
@@ -95,6 +99,51 @@ export const QuickInspectionModal: React.FC<QuickInspectionModalProps> = ({
       // ignorar si falla la compresión
     } finally {
       setPhotoBusyId(null);
+    }
+  };
+
+  const handleDashboardClusterScan = async (file?: File) => {
+    if (!file) return;
+    setClusterBusy(true);
+    setClusterMsg('');
+    try {
+      const dataUrl = await compressImageFile(file, 960, 0.72);
+      const res = await readDashboardClusterWithAi(dataUrl);
+      if (!res.ok) {
+        setClusterMsg(`⚠️ ${res.error || 'No se pudo leer el cuadro.'}`);
+        return;
+      }
+      const updates: string[] = [];
+      if (res.mileage && res.mileage > 0) {
+        setMileageText(String(res.mileage));
+        updates.push(`${res.mileage.toLocaleString()} km`);
+      }
+      if (res.warnings.length > 0) {
+        setItems((prev) =>
+          prev.map((it) => {
+            const matched = res.warnings.filter((w) => w.quickItemId === it.id);
+            if (matched.length === 0) return it;
+            const hasFault = matched.some((w) => w.severity === 'Avería');
+            const noteText = matched
+              .map((w) => `${w.name}: ${w.note}`)
+              .join(' • ');
+            return {
+              ...it,
+              status: hasFault ? 'Avería' : 'Observación',
+              comment: it.comment ? `${it.comment} • ${noteText}` : noteText,
+              photoUrl: it.photoUrl || dataUrl,
+            };
+          })
+        );
+        updates.push(`${res.warnings.length} testigo(s) marcado(s)`);
+      } else {
+        updates.push('sin testigos de avería');
+      }
+      setClusterMsg(`✨ IA cuadro: ${updates.join(' • ')}`);
+    } catch {
+      setClusterMsg('⚠️ No se pudo procesar la foto del salpicadero.');
+    } finally {
+      setClusterBusy(false);
     }
   };
 
@@ -155,25 +204,47 @@ export const QuickInspectionModal: React.FC<QuickInspectionModalProps> = ({
             </button>
           </div>
 
-          {/* Barra compacta de km y contadores en vivo */}
+          {/* Barra compacta de km, lector IA de salpicadero y contadores en vivo */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800">
-            <label className="flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-3 py-1.5 text-xs">
-              <Gauge className="w-4 h-4 text-blue-300 shrink-0" />
-              <span className="text-slate-300 font-bold">Km:</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                value={mileageText}
-                onChange={(e) =>
-                  setMileageText(e.target.value.replace(/[^0-9]/g, ''))
-                }
-                className="w-24 bg-transparent text-white font-extrabold focus:outline-none text-sm"
-                aria-label="Kilometraje actual"
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-3 py-1.5 text-xs">
+                <Gauge className="w-4 h-4 text-blue-300 shrink-0" />
+                <span className="text-slate-300 font-bold">Km:</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={mileageText}
+                  onChange={(e) =>
+                    setMileageText(e.target.value.replace(/[^0-9]/g, ''))
+                  }
+                  className="w-24 bg-transparent text-white font-extrabold focus:outline-none text-sm tabular-nums"
+                  aria-label="Kilometraje actual"
+                />
+              </label>
 
-            <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
+              <label
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold cursor-pointer transition ${
+                  clusterBusy ? 'opacity-60 pointer-events-none' : ''
+                }`}
+                title="Hacer foto al cuadro de instrumentos para leer km y testigos con Gemini IA"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{clusterBusy ? 'Leyendo...' : 'Foto cuadro IA'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleDashboardClusterScan(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold tabular-nums">
               <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                 ✓ {stats.ok} OK
               </span>
@@ -189,6 +260,12 @@ export const QuickInspectionModal: React.FC<QuickInspectionModalProps> = ({
               )}
             </div>
           </div>
+
+          {clusterMsg && (
+            <div className="px-3 py-1.5 rounded-xl bg-indigo-950/80 border border-indigo-500/40 text-indigo-100 text-[11px] font-bold">
+              {clusterMsg}
+            </div>
+          )}
         </div>
 
         {/* Cuerpo scrollable: 1 columna en móvil, 2 columnas en tablet/escritorio */}

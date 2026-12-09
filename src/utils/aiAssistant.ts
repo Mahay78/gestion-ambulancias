@@ -11,6 +11,12 @@ import { collectAllDocumentAlerts } from './expiryAlerts';
 import { getLocalDateString } from './dateUtils';
 import { detectActiveWarranties } from './warrantyDetector';
 import { STORAGE_KEY } from './storage';
+import {
+  AiProposedAction,
+  buildFullFleetAiContext,
+  parseAiCopilotResponse,
+  parseLocalActionIntent,
+} from './aiCopilot';
 
 const AI_API_KEY_STORAGE = `${STORAGE_KEY}_gemini_free_key`;
 export const GEMINI_KEY_UPDATED_EVENT = 'ambufleet:gemini-key-updated';
@@ -334,41 +340,25 @@ export const askFleetAiAssistant = async (
   ctx: FleetContextData,
   imageBase64DataUrl?: string,
   history?: { role: 'user' | 'assistant'; text: string }[]
-): Promise<{ text: string; provider: 'gemini-free' | 'local-free' }> => {
+): Promise<{
+  text: string;
+  provider: 'gemini-free' | 'local-free';
+  proposedAction?: AiProposedAction;
+}> => {
   const apiKey = getSavedGeminiFreeKey();
   if (!apiKey) {
+    const localAction = parseLocalActionIntent(question, ctx);
     return {
-      text: answerFleetQuestionLocally(question, ctx),
+      text: localAction
+        ? 'He preparado esta acción para confirmar:'
+        : answerFleetQuestionLocally(question, ctx),
       provider: 'local-free',
+      proposedAction: localAction,
     };
   }
 
   try {
-    const docAlerts = collectAllDocumentAlerts(ctx.ambulances)
-      .slice(0, 15)
-      .map(
-        (a) =>
-          `${a.ambulanceCode}(${a.ambulancePlate}): ${a.document.type} en ${a.daysRemaining}d`
-      );
-    const openOrders = ctx.workOrders
-      .filter((w) => w.status !== 'Cerrada')
-      .slice(0, 15)
-      .map((w) => {
-        const amb = ctx.ambulances.find((a) => a.id === w.ambulanceId);
-        return `${w.code} ${amb?.code || ''} [${w.status}]: ${w.title}`;
-      });
-    const lowStock = ctx.spareParts
-      .filter((p) => p.stockQuantity <= p.minStockAlert)
-      .map((p) => `${p.name} (${p.sku}): ${p.stockQuantity}/${p.minStockAlert}`);
-
-    const systemContext = `Eres el asistente IA de Ambu-lzflota (flota de ${ctx.ambulances.length} ambulancias, sin campos económicos). Responde en español, breve y práctico.
-Datos actuales:
-- Unidades: ${ctx.ambulances.map((a) => `${a.code}(${a.plate},${a.status},${a.mileage}km)`).join('; ')}
-- Alertas documentos: ${docAlerts.join('; ') || 'Ninguna'}
-- Órdenes abiertas: ${openOrders.join('; ') || 'Ninguna'}
-- Stock bajo: ${lowStock.join('; ') || 'Ninguno'}
-- Talleres: ${ctx.workshops.map((w) => `${w.name}(${w.specialty})`).join('; ')}`;
-
+    const systemContext = buildFullFleetAiContext(ctx);
     const recentHistory = (history || [])
       .slice(-4)
       .map((h) => `${h.role === 'user' ? 'Usuario' : 'Asistente'}: ${h.text}`)
@@ -378,7 +368,7 @@ Datos actuales:
       {
         text: `${systemContext}${
           recentHistory ? `\n\nConversación reciente:\n${recentHistory}` : ''
-        }\n\nPregunta del usuario: ${question}`,
+        }\n\nMensaje del usuario: ${question}`,
       },
     ];
 
@@ -413,13 +403,22 @@ Datos actuales:
     const json = await res.json();
     const reply = json?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (reply && typeof reply === 'string') {
-      return { text: reply, provider: 'gemini-free' };
+      const parsed = parseAiCopilotResponse(reply, ctx);
+      return {
+        text: parsed.text,
+        provider: 'gemini-free',
+        proposedAction: parsed.proposedAction,
+      };
     }
     throw new Error('Respuesta vacía');
   } catch {
+    const localAction = parseLocalActionIntent(question, ctx);
     return {
-      text: answerFleetQuestionLocally(question, ctx),
+      text: localAction
+        ? 'He preparado esta acción para confirmar:'
+        : answerFleetQuestionLocally(question, ctx),
       provider: 'local-free',
+      proposedAction: localAction,
     };
   }
 };
