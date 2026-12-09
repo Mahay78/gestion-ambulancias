@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ambulance,
   BoardTask,
@@ -15,6 +15,7 @@ import { collectAllDocumentAlerts } from '../utils/expiryAlerts';
 import { getLocalDateString } from '../utils/dateUtils';
 import { detectActiveWarranties } from '../utils/warrantyDetector';
 import { shareWorkOrderViaWhatsApp } from '../utils/shareAndPrint';
+import { generateShiftSummaryForWhatsApp } from '../utils/aiCopilot';
 import {
   PizarraPartDraft,
   computeWorkshopSuggestionForItems,
@@ -29,6 +30,7 @@ import {
   LayoutGrid,
   CheckCircle2,
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Plus,
   Trash2,
@@ -412,6 +414,47 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   const [inlinePartQty, setInlinePartQty] = useState<number>(1);
   const [showClosedModal, setShowClosedModal] = useState<boolean>(false);
   const [closedSearch, setClosedSearch] = useState<string>('');
+  const [shiftSummaryModal, setShiftSummaryModal] = useState<{
+    text: string;
+    loading: boolean;
+    provider?: 'gemini-free' | 'local-free';
+    copied?: boolean;
+  } | null>(null);
+  const boardTopRef = useRef<HTMLDivElement | null>(null);
+  const detailPanelRef = useRef<HTMLDivElement | null>(null);
+
+  const handleSelectUnit = (ambId: string) => {
+    setSelectedAmbId(ambId);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        detailPanelRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      }, 60);
+    }
+  };
+
+  const handleOpenShiftSummary = async () => {
+    setShiftSummaryModal({ text: '', loading: true });
+    const res = await generateShiftSummaryForWhatsApp(
+      {
+        ambulances,
+        workshops,
+        workOrders,
+        checklists,
+        preventiveSchedules,
+        spareParts,
+      },
+      today
+    );
+    setShiftSummaryModal({
+      text: res.text,
+      provider: res.provider,
+      loading: false,
+      copied: false,
+    });
+  };
 
   // Limpiar selección y borradores al cambiar de ambulancia
   useEffect(() => {
@@ -665,6 +708,15 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
           ))}
           <button
             type="button"
+            onClick={handleOpenShiftSummary}
+            className="px-3 py-1.5 rounded-xl font-bold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1.5 shadow-xs"
+            title="Generar parte de cambio de turno con IA listo para WhatsApp"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Parte turno
+          </button>
+          <button
+            type="button"
             onClick={() => setShowClosedModal(true)}
             className="px-3 py-1.5 rounded-xl font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition flex items-center gap-1.5"
             title="Consultar historial de partes cerrados"
@@ -685,7 +737,10 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       </div>
 
       {/* Distribución: Tablero de Unidades (izq) + Lista de Cosas por Hacer (der) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div
+        ref={boardTopRef}
+        className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start scroll-mt-20"
+      >
         {/* Tablero / Pizarra de Unidades */}
         <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           {filteredSummaries.map(({ amb, openWos, lastInspection, criticalCount, totalPending }) => {
@@ -702,7 +757,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               <button
                 key={amb.id}
                 type="button"
-                onClick={() => setSelectedAmbId(amb.id)}
+                onClick={() => handleSelectUnit(amb.id)}
                 className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between gap-2 ${
                   isSelected
                     ? 'bg-slate-900 text-white border-slate-900 shadow-lg ring-2 ring-blue-500/40'
@@ -715,19 +770,19 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-1 w-full">
                   <span
-                    className={`text-sm font-black ${
-                      isSelected ? 'text-rose-400' : 'text-slate-900'
+                    className={`text-sm font-black tabular-nums ${
+                      isSelected ? 'text-blue-300' : 'text-slate-900'
                     }`}
                   >
                     {amb.code}
                   </span>
                   {totalPending === 0 ? (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">
                       OK
                     </span>
                   ) : (
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums ${
                         criticalCount > 0
                           ? 'bg-rose-600 text-white'
                           : 'bg-amber-500 text-white'
@@ -740,14 +795,14 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
 
                 <div>
                   <div
-                    className={`text-xs font-bold ${
+                    className={`text-xs font-bold tabular-nums ${
                       isSelected ? 'text-slate-200' : 'text-slate-700'
                     }`}
                   >
                     {amb.plate}
                   </div>
                   <div
-                    className={`text-[10px] truncate ${
+                    className={`text-[11px] truncate ${
                       isSelected ? 'text-slate-400' : 'text-slate-500'
                     }`}
                   >
@@ -755,7 +810,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                   </div>
                   {primaryOpenWo && (
                     <div
-                      className={`mt-1 text-[10px] font-bold truncate ${
+                      className={`mt-1 text-[11px] font-bold truncate tabular-nums ${
                         isSelected ? 'text-amber-300' : 'text-amber-700'
                       }`}
                       title={`${primaryOpenWo.code} • ${primaryWsName || 'Taller'} (${primaryDays}d)`}
@@ -768,7 +823,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                     lastInspection &&
                     lastInspection.daysAgo === 0 && (
                       <div
-                        className={`mt-1 text-[10px] font-bold truncate ${
+                        className={`mt-1 text-[11px] font-bold truncate ${
                           isSelected ? 'text-emerald-300' : 'text-emerald-700'
                         }`}
                       >
@@ -783,59 +838,101 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
 
         {/* Lista de Cosas por Hacer de la Unidad Seleccionada */}
         {activeUnit && (
-          <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="px-4 py-4 sm:px-5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2.5">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base font-extrabold">
-                    {activeUnit.amb.code} — {activeUnit.amb.plate}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold">
-                    {activeUnit.amb.status}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300">
-                  {activeUnit.amb.brand} {activeUnit.amb.model} •{' '}
-                  {activeUnit.amb.mileage.toLocaleString()} km
-                  {activeUnit.lastInspection && (
-                    <span className="ml-1.5 text-emerald-300 font-semibold">
-                      •{' '}
-                      {activeUnit.lastInspection.daysAgo === 0
-                        ? 'Rev. hoy'
-                        : `Rev. hace ${activeUnit.lastInspection.daysAgo}d`}
+          <div
+            ref={detailPanelRef}
+            key={activeUnit.amb.id}
+            className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-20 animate-panel-in"
+          >
+            {/* Franja semafórica superior + cabecera clara y ligera */}
+            <div
+              className={`h-1.5 w-full ${
+                activeUnit.amb.status === 'Fuera de servicio' ||
+                activeUnit.criticalCount > 0
+                  ? 'bg-rose-600'
+                  : activeUnit.amb.status === 'En taller' ||
+                    activeUnit.totalPending > 0
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+            />
+            <div className="px-4 py-3.5 sm:px-5 bg-white border-b border-slate-200 flex flex-col gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        boardTopRef.current?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'start',
+                        })
+                      }
+                      className="lg:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Unidades
+                    </button>
+                    <h3 className="text-base font-extrabold text-slate-900 tabular-nums">
+                      {activeUnit.amb.code} — {activeUnit.amb.plate}
+                    </h3>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                        activeUnit.amb.status === 'Fuera de servicio'
+                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          : activeUnit.amb.status === 'En taller'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {activeUnit.amb.status}
                     </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {activeUnit.amb.brand} {activeUnit.amb.model} •{' '}
+                    <strong className="text-slate-700">
+                      {activeUnit.amb.mileage.toLocaleString()} km
+                    </strong>
+                    {activeUnit.lastInspection && (
+                      <span className="ml-1.5 text-emerald-700 font-bold">
+                        •{' '}
+                        {activeUnit.lastInspection.daysAgo === 0
+                          ? 'Rev. hoy'
+                          : `Rev. hace ${activeUnit.lastInspection.daysAgo}d`}
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold tabular-nums">
+                    Pendientes:{' '}
+                    <strong className="text-slate-900">
+                      {activeUnit.totalPending}
+                    </strong>
+                  </span>
+                  {onSubmitQuickInspection && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickInspectionModal(true)}
+                      className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px]"
+                      title="Revisión rápida de campa (los fallos caen directo a Pizarra)"
+                    >
+                      <ClipboardCheck className="w-4 h-4" />
+                      Revisar
+                    </button>
                   )}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-bold text-slate-300">
-                  Pendientes:{' '}
-                  <strong className="text-white text-sm">
-                    {activeUnit.totalPending}
-                  </strong>
-                </span>
-                {onSubmitQuickInspection && (
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickInspectionModal(true)}
-                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px]"
-                    title="Revisión rápida de campa (los fallos caen directo a Pizarra)"
-                  >
-                    <ClipboardCheck className="w-4 h-4" />
-                    Revisar
-                  </button>
-                )}
-                {onSendSelectedBreakdownsToWorkOrder && (
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickSendModal(true)}
-                    className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px]"
-                    title="Crear o ampliar orden de taller en 1 paso"
-                  >
-                    <Wrench className="w-3.5 h-3.5" />
-                    + Mandar a taller
-                  </button>
-                )}
+                  {onSendSelectedBreakdownsToWorkOrder && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickSendModal(true)}
+                      className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px]"
+                      title="Crear o ampliar orden de taller en 1 paso"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      + Mandar a taller
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1897,6 +1994,106 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
             );
           }}
         />
+      )}
+      {shiftSummaryModal && (
+        <div
+          onClick={() => setShiftSummaryModal(null)}
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden animate-panel-in"
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-indigo-300" />
+                <div>
+                  <h3 className="text-sm font-extrabold">
+                    Parte de Cambio de Turno (WhatsApp)
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    {shiftSummaryModal.provider === 'gemini-free'
+                      ? 'Redactado con Gemini IA'
+                      : shiftSummaryModal.loading
+                      ? 'Analizando flota...'
+                      : 'Resumen local listo para compartir'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShiftSummaryModal(null)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold"
+              >
+                Cerrar
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              {shiftSummaryModal.loading ? (
+                <div className="py-10 text-center text-slate-500 font-semibold animate-pulse">
+                  Generando parte ejecutivo del turno...
+                </div>
+              ) : (
+                <textarea
+                  rows={11}
+                  value={shiftSummaryModal.text}
+                  onChange={(e) =>
+                    setShiftSummaryModal((prev) =>
+                      prev
+                        ? { ...prev, text: e.target.value, copied: false }
+                        : null
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              )}
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={shiftSummaryModal.loading}
+                  onClick={() => handleOpenShiftSummary()}
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold mr-auto"
+                >
+                  Regenerar
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    shiftSummaryModal.loading || !shiftSummaryModal.text.trim()
+                  }
+                  onClick={() => {
+                    navigator.clipboard?.writeText(shiftSummaryModal.text);
+                    setShiftSummaryModal((prev) =>
+                      prev ? { ...prev, copied: true } : null
+                    );
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold"
+                >
+                  {shiftSummaryModal.copied ? '✅ Copiado' : 'Copiar'}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    shiftSummaryModal.loading || !shiftSummaryModal.text.trim()
+                  }
+                  onClick={() =>
+                    window.open(
+                      `https://wa.me/?text=${encodeURIComponent(
+                        shiftSummaryModal.text
+                      )}`,
+                      '_blank',
+                      'noopener,noreferrer'
+                    )
+                  }
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold flex items-center gap-1.5"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Enviar por WhatsApp
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

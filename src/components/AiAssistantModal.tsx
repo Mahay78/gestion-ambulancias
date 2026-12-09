@@ -6,6 +6,8 @@ import {
   getSavedGeminiFreeKey,
   saveGeminiFreeKey,
 } from '../utils/aiAssistant';
+import { AiProposedAction } from '../utils/aiCopilot';
+import { UserRole } from '../types';
 import { compressImageFile } from '../utils/imageCompression';
 import { VoiceDictationButton } from './VoiceDictationButton';
 import {
@@ -18,15 +20,22 @@ import {
   Trash2,
   Copy,
   Check,
+  CheckCircle2,
+  Lock,
+  Zap,
 } from 'lucide-react';
 
 interface AiAssistantModalProps {
   fleetContext: FleetContextData;
+  currentRole?: UserRole;
   onClose: () => void;
   cloudSyncEnabled?: boolean;
   onSaveSharedGeminiKey?: (
     key: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onExecuteAiAction?: (
+    action: AiProposedAction
+  ) => { ok: boolean; message: string };
 }
 
 interface ChatMsg {
@@ -35,30 +44,35 @@ interface ChatMsg {
   text: string;
   provider?: 'gemini-free' | 'local-free';
   image?: string;
+  proposedAction?: AiProposedAction;
+  actionStatus?: 'pending' | 'executed' | 'canceled';
+  actionFeedback?: string;
 }
 
 const QUICK_PROMPTS = [
   'Resumen de la flota hoy',
+  '¿Qué ambulancias tienen más averías repetidas?',
+  '¿Qué taller tiene más reincidencias?',
   '¿Qué documentos vencen pronto?',
-  '¿Qué órdenes externas hay abiertas?',
-  'Ranking de talleres',
+  'Plan de preventivos e ITV esta semana',
   'Garantías vigentes',
-  'Neumáticos y baterías críticos',
   '¿Qué repuestos están bajo mínimos?',
 ];
 
 export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   fleetContext,
+  currentRole = 'Encargado',
   onClose,
   cloudSyncEnabled = false,
   onSaveSharedGeminiKey,
+  onExecuteAiAction,
 }) => {
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       id: 'welcome',
       role: 'assistant',
       provider: 'local-free',
-      text: '¡Hola! Soy el Asistente IA de **Ambu-lzflota** (100% gratuito). Pregúntame por cualquier ambulancia, matrícula, vencimiento de ITV/Seguro, órdenes en taller o stock del almacén.',
+      text: '¡Hola! Soy el **Copiloto IA de Ambu-lzflota**. Puedo analizar toda la flota (preventivos, garantías, talleres, Pizarra) y también **ejecutar acciones con tu confirmación** (ej. *"Apunta en Pizarra de AMB-04 que pierde agua"* o *"Pon AMB-07 en 184.500 km"*).',
     },
   ]);
   const [input, setInput] = useState('');
@@ -102,6 +116,37 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setKeySavedMsg(cleanKey ? '✅ Guardada en este dispositivo' : '✅ Clave eliminada');
   };
 
+  const handleConfirmAction = (msgId: string, action: AiProposedAction) => {
+    if (!onExecuteAiAction) return;
+    if (action.requiresManager && currentRole !== 'Encargado') return;
+    const result = onExecuteAiAction(action);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              actionStatus: result.ok ? 'executed' : 'pending',
+              actionFeedback: result.message,
+            }
+          : m
+      )
+    );
+  };
+
+  const handleCancelAction = (msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              actionStatus: 'canceled',
+              actionFeedback: 'Acción cancelada.',
+            }
+          : m
+      )
+    );
+  };
+
   const handleSend = async (promptText?: string) => {
     const q = (promptText ?? input).trim();
     if (!q && !attachedImage) return;
@@ -132,6 +177,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         role: 'assistant',
         text: res.text,
         provider: res.provider,
+        proposedAction: res.proposedAction,
+        actionStatus: res.proposedAction ? 'pending' : undefined,
       },
     ]);
     setLoading(false);
@@ -302,6 +349,58 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <div className="whitespace-pre-wrap leading-relaxed">
                   {m.text}
                 </div>
+                {m.proposedAction && onExecuteAiAction && (
+                  <div className="mt-2 p-2.5 rounded-xl border border-indigo-200 bg-indigo-50/80 space-y-2">
+                    <div className="flex items-start gap-1.5 text-[11px] font-bold text-indigo-950">
+                      <Zap className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                      <span>{m.proposedAction.summary}</span>
+                    </div>
+
+                    {m.actionStatus === 'executed' ? (
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-700">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{m.actionFeedback || 'Acción ejecutada'}</span>
+                      </div>
+                    ) : m.actionStatus === 'canceled' ? (
+                      <p className="text-[11px] text-slate-500 font-semibold">
+                        Acción cancelada.
+                      </p>
+                    ) : m.proposedAction.requiresManager &&
+                      currentRole !== 'Encargado' ? (
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Requiere rol Encargado para confirmar esta acción.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleConfirmAction(m.id, m.proposedAction!)
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] flex items-center gap-1 shadow-xs"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Confirmar y ejecutar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelAction(m.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px]"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    )}
+                    {m.actionStatus === 'pending' && m.actionFeedback && (
+                      <p className="text-[11px] font-bold text-rose-700">
+                        {m.actionFeedback}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           ))}

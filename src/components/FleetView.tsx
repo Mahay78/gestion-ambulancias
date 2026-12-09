@@ -18,6 +18,7 @@ import {
 } from '../utils/expiryAlerts';
 import { addMonthsLocal, getLocalDateString } from '../utils/dateUtils';
 import { compressImageFile } from '../utils/imageCompression';
+import { readVehicleDocumentWithAi } from '../utils/aiCopilot';
 import {
   Plus,
   Gauge,
@@ -42,6 +43,7 @@ import {
   ChevronRight,
   Pencil,
   FolderOpen,
+  Sparkles,
 } from 'lucide-react';
 import { PlateScannerModal } from './PlateScannerModal';
 import { QrLabelsModal } from './QrLabelsModal';
@@ -168,6 +170,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [previewDocFile, setPreviewDocFile] = useState<{ title: string; url: string } | null>(
     null
   );
+  const [ocrBusyDocType, setOcrBusyDocType] = useState<string | null>(null);
+  const [ocrFeedback, setOcrFeedback] = useState<Record<string, string>>({});
   const [openSections, setOpenSections] = useState<
     Record<'docs' | 'onboard' | 'stock' | 'visual' | 'history', boolean>
   >({
@@ -994,6 +998,77 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         }
                       };
 
+                      const handleAiReadDoc = async (imageDataUrl: string) => {
+                        setOcrBusyDocType(doc.type);
+                        setOcrFeedback((prev) => ({ ...prev, [doc.type]: '' }));
+                        const res = await readVehicleDocumentWithAi(
+                          imageDataUrl,
+                          doc.type
+                        );
+                        setOcrBusyDocType(null);
+                        if (!res.ok) {
+                          setOcrFeedback((prev) => ({
+                            ...prev,
+                            [doc.type]: `⚠️ ${res.error || 'No se pudo leer'}`,
+                          }));
+                          return;
+                        }
+                        const patch: Partial<VehicleDocument> = {};
+                        if (res.number) patch.number = res.number;
+                        if (res.issueDate) patch.issueDate = res.issueDate;
+                        if (res.expiryDate) patch.expiryDate = res.expiryDate;
+                        if (Object.keys(patch).length > 0) {
+                          updateDocField(patch);
+                        }
+                        if (
+                          res.mileage &&
+                          res.mileage > selectedAmb.mileage
+                        ) {
+                          onUpdateMileage(selectedAmb.id, res.mileage);
+                        }
+                        setOcrFeedback((prev) => ({
+                          ...prev,
+                          [doc.type]: `✨ IA: ${
+                            res.summary ||
+                            [
+                              res.number && `Nº ${res.number}`,
+                              res.expiryDate && `Vence ${res.expiryDate}`,
+                            ]
+                              .filter(Boolean)
+                              .join(' • ') ||
+                            'Leído'
+                          }`,
+                        }));
+                      };
+
+                      const handleAiScanNewPhoto = async (
+                        e: React.ChangeEvent<HTMLInputElement>
+                      ) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const compressed = await compressImageFile(
+                            file,
+                            960,
+                            0.72
+                          );
+                          updateDocField({
+                            fileName: file.name,
+                            fileDataUrl: compressed,
+                            fileUrl: undefined,
+                            hasStoredFile: true,
+                          });
+                          await handleAiReadDoc(compressed);
+                        } catch {
+                          setOcrFeedback((prev) => ({
+                            ...prev,
+                            [doc.type]: '⚠️ No se pudo procesar la foto.',
+                          }));
+                        } finally {
+                          e.target.value = '';
+                        }
+                      };
+
                       return (
                         <div
                           key={doc.type}
@@ -1005,7 +1080,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                                 {doc.type}
                               </span>
                               <span
-                                className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border ${meta.badgeClass}`}
+                                className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border tabular-nums ${meta.badgeClass}`}
                               >
                                 {(() => {
                                   const dObj = doc.expiryDate
@@ -1026,7 +1101,44 @@ export const FleetView: React.FC<FleetViewProps> = ({
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {doc.fileDataUrl?.startsWith('data:image/') ? (
+                                <button
+                                  type="button"
+                                  disabled={ocrBusyDocType === doc.type}
+                                  onClick={() => handleAiReadDoc(doc.fileDataUrl!)}
+                                  className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1"
+                                  title="Extraer número y fechas automáticamente con Gemini IA"
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  {ocrBusyDocType === doc.type
+                                    ? 'Leyendo...'
+                                    : 'Leer IA'}
+                                </button>
+                              ) : (
+                                <label
+                                  className={`px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer ${
+                                    ocrBusyDocType === doc.type
+                                      ? 'opacity-50 pointer-events-none'
+                                      : ''
+                                  }`}
+                                  title="Fotografiar documento y rellenar fechas automáticamente con Gemini IA"
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  <span>
+                                    {ocrBusyDocType === doc.type
+                                      ? 'Leyendo...'
+                                      : 'Foto + IA'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    onChange={handleAiScanNewPhoto}
+                                    className="hidden"
+                                  />
+                                </label>
+                              )}
                               {(doc.fileDataUrl || doc.fileUrl || doc.hasStoredFile) && (
                                 <button
                                   type="button"
@@ -1088,6 +1200,12 @@ export const FleetView: React.FC<FleetViewProps> = ({
                               </button>
                             </div>
                           </div>
+
+                          {ocrFeedback[doc.type] && (
+                            <p className="mb-2 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-bold">
+                              {ocrFeedback[doc.type]}
+                            </p>
+                          )}
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <div>
