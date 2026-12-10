@@ -19,6 +19,7 @@ import {
 import { addMonthsLocal, getLocalDateString } from '../utils/dateUtils';
 import { compressImageFile } from '../utils/imageCompression';
 import { readVehicleDocumentWithAi } from '../utils/aiCopilot';
+import { DriveImage } from './DriveImage';
 import {
   Plus,
   Gauge,
@@ -561,7 +562,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-3 min-w-0">
                         {thumbPhoto && (
-                          <img
+                          <DriveImage
                             src={thumbPhoto}
                             alt={amb.code}
                             className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
@@ -1139,7 +1140,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                                   />
                                 </label>
                               )}
-                              {(doc.fileDataUrl || doc.fileUrl || doc.hasStoredFile) && (
+                              {(doc.fileDataUrl || doc.fileUrl || doc.driveFileId || doc.hasStoredFile) && (
                                 <button
                                   type="button"
                                   onClick={async () => {
@@ -1150,15 +1151,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                                       });
                                       return;
                                     }
-                                    if (doc.fileUrl) {
-                                      window.open(
-                                        doc.fileUrl,
-                                        '_blank',
-                                        'noopener,noreferrer'
-                                      );
-                                      return;
-                                    }
-                                    if (doc.hasStoredFile && onLoadVehicleDocFile) {
+                                    if ((doc.driveFileId || doc.hasStoredFile) && onLoadVehicleDocFile) {
                                       const loaded = await onLoadVehicleDocFile(
                                         selectedAmb.id,
                                         doc.type
@@ -1171,8 +1164,16 @@ export const FleetView: React.FC<FleetViewProps> = ({
                                         return;
                                       }
                                     }
+                                    if (doc.fileUrl) {
+                                      window.open(
+                                        doc.fileUrl,
+                                        '_blank',
+                                        'noopener,noreferrer'
+                                      );
+                                      return;
+                                    }
                                     alert(
-                                      'El archivo se guardó en el dispositivo original y supera el límite para sincronizarse en Firestore (activa Firebase Storage en Firebase Console para compartir PDFs grandes).'
+                                      'El archivo está guardado en Google Drive o en el dispositivo original. Configura el Token Secreto de Drive en Backup y Nube para verlo desde cualquier móvil.'
                                     );
                                   }}
                                   className="px-2 py-1 rounded bg-blue-100 text-blue-800 font-bold text-[11px] flex items-center gap-1 hover:bg-blue-200"

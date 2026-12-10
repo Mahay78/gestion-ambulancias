@@ -8,6 +8,7 @@ import {
   UserRole,
   WorkOrder,
 } from '../types';
+import { getLocalDateString } from '../utils/dateUtils';
 import {
   Package,
   Plus,
@@ -238,7 +239,7 @@ export const PartsInventoryView: React.FC<PartsInventoryViewProps> = ({
 
     const text = [
       `📦 *SOLICITUD DE PEDIDO DE REPUESTOS — AMBU-LZFLOTA*`,
-      `Fecha: ${new Date().toISOString().split('T')[0]}`,
+      `Fecha: ${getLocalDateString()}`,
       ``,
       lines,
     ].join('\n');

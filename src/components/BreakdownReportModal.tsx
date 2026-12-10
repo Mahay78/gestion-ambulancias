@@ -5,6 +5,7 @@ import { getSavedBossEmail, saveBossEmail } from '../utils/storage';
 import { sendEmailViaLinkedGmail } from '../utils/driveSync';
 import {
   BreakdownReportRow,
+  escapeHtml,
   printBreakdownsManagementReport,
 } from '../utils/shareAndPrint';
 import {
@@ -129,14 +130,17 @@ export const BreakdownReportModal: React.FC<BreakdownReportModalProps> = ({
   const openCount = useMemo(
     () =>
       rows.filter(
-        (r) => r.status !== 'Cerrada' && r.status !== 'Archivada / OK'
+        (r) =>
+          r.status !== 'Cerrada' &&
+          r.status !== 'Archivada / OK' &&
+          r.status !== 'Cerrada / Resuelta'
       ).length,
     [rows]
   );
 
   const selectedAmbLabel =
     selectedAmbId === 'Todas'
-      ? 'Toda la flota (21 unidades)'
+      ? `Toda la flota (${ambulances.length} unidades)`
       : (() => {
           const a = ambulances.find((x) => x.id === selectedAmbId);
           return a ? `${a.code} (${a.plate})` : 'Unidad';
@@ -180,10 +184,10 @@ export const BreakdownReportModal: React.FC<BreakdownReportModalProps> = ({
     const htmlRows = rows
       .map(
         (r) =>
-          `<tr><td style="padding:6px;border:1px solid #cbd5e1;">${r.date}</td><td style="padding:6px;border:1px solid #cbd5e1;"><b>${r.ambulanceCode}</b> (${r.plate})</td><td style="padding:6px;border:1px solid #cbd5e1;">${r.code}: ${r.title}</td><td style="padding:6px;border:1px solid #cbd5e1;">${r.workshopName}</td><td style="padding:6px;border:1px solid #cbd5e1;">${r.status} (${r.daysInShop}d)</td></tr>`
+          `<tr><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(r.date)}</td><td style="padding:6px;border:1px solid #cbd5e1;"><b>${escapeHtml(r.ambulanceCode)}</b> (${escapeHtml(r.plate)})</td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(r.code)}: ${escapeHtml(r.title)}</td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(r.workshopName)}</td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(r.status)} (${r.daysInShop}d)</td></tr>`
       )
       .join('');
-    const htmlBody = `<div style="font-family:sans-serif;color:#0f172a;"><h2>Informe de Roturas — Ambu-lzflota</h2><p><b>Periodo:</b> ${fromDate} a ${toDate} | <b>Filtro:</b> ${selectedAmbLabel}</p><p><b>Resumen:</b> ${rows.length} roturas | ${totalUnitsAffected} unidades afectadas | ${openCount} abiertas | ${totalDaysInShop} días en taller</p><table style="border-collapse:collapse;width:100%;font-size:12px;"><thead><tr style="background:#0f172a;color:#fff;"><th style="padding:6px;">Fecha</th><th style="padding:6px;">Unidad</th><th style="padding:6px;">Rotura</th><th style="padding:6px;">Taller</th><th style="padding:6px;">Estado</th></tr></thead><tbody>${htmlRows}</tbody></table></div>`;
+    const htmlBody = `<div style="font-family:sans-serif;color:#0f172a;"><h2>Informe de Roturas — Ambu-lzflota</h2><p><b>Periodo:</b> ${escapeHtml(fromDate)} a ${escapeHtml(toDate)} | <b>Filtro:</b> ${escapeHtml(selectedAmbLabel)}</p><p><b>Resumen:</b> ${rows.length} roturas | ${totalUnitsAffected} unidades afectadas | ${openCount} abiertas | ${totalDaysInShop} días en taller</p><table style="border-collapse:collapse;width:100%;font-size:12px;"><thead><tr style="background:#0f172a;color:#fff;"><th style="padding:6px;">Fecha</th><th style="padding:6px;">Unidad</th><th style="padding:6px;">Rotura</th><th style="padding:6px;">Taller</th><th style="padding:6px;">Estado</th></tr></thead><tbody>${htmlRows}</tbody></table></div>`;
 
     const res = await sendEmailViaLinkedGmail({
       to: cleanTo,
@@ -309,7 +313,7 @@ export const BreakdownReportModal: React.FC<BreakdownReportModalProps> = ({
                 onChange={(e) => setSelectedAmbId(e.target.value)}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
               >
-                <option value="Todas">Todas (21 unidades)</option>
+                <option value="Todas">Todas ({ambulances.length} unidades)</option>
                 {ambulances.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.code} - {a.plate}

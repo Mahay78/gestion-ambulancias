@@ -20,6 +20,18 @@ function getOrCreateRootFolder() {
     : DriveApp.createFolder(rootName);
 }
 
+function sanitizeDriveName(raw, fallback) {
+  var cleaned = String(raw || '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/\.\./g, '_')
+    .trim();
+  return cleaned ? cleaned.slice(0, 120) : fallback;
+}
+
+function isValidEmailAddress(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email || '').trim());
+}
+
 function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
@@ -48,12 +60,17 @@ function doPost(e) {
           JSON.stringify({ ok: false, error: 'Faltan campos de correo (to, subject, body).' })
         ).setMimeType(ContentService.MimeType.JSON);
       }
+      if (!isValidEmailAddress(payload.to)) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: false, error: 'Dirección de correo electrónico no válida.' })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
 
       MailApp.sendEmail({
-        to: payload.to,
-        subject: payload.subject,
-        body: payload.body,
-        htmlBody: payload.htmlBody || undefined,
+        to: String(payload.to).trim(),
+        subject: String(payload.subject).slice(0, 200),
+        body: String(payload.body),
+        htmlBody: payload.htmlBody ? String(payload.htmlBody) : undefined,
         name: 'Ambu-lzflota (Flota)',
       });
 
@@ -76,12 +93,47 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 2d. Leer archivo privado por fileId (fotos/firmas/documentos almacenados en Drive como disco duro)
+    if (payload.action === 'get_file' && payload.fileId) {
+      var cleanFileId = String(payload.fileId).trim();
+      if (!/^[a-zA-Z0-9_-]{10,100}$/.test(cleanFileId)) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: false, error: 'fileId inválido.' })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var targetFile = DriveApp.getFileById(cleanFileId);
+      var fileSize = targetFile.getSize();
+      if (fileSize > 6 * 1024 * 1024) {
+        return ContentService.createTextOutput(
+          JSON.stringify({
+            ok: false,
+            error: 'Archivo demasiado grande (>6 MB) para vista previa inline.',
+            fileUrl: targetFile.getUrl(),
+          })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var fileBlob = targetFile.getBlob();
+      var contentType = fileBlob.getContentType() || 'application/octet-stream';
+      var b64 = Utilities.base64Encode(fileBlob.getBytes());
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          fileId: cleanFileId,
+          fileName: targetFile.getName(),
+          mimeType: contentType,
+          fileUrl: targetFile.getUrl(),
+          dataUrl: 'data:' + contentType + ';base64,' + b64,
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 2a. Crear u obtener subcarpeta exclusiva de una ambulancia
     if (payload.action === 'ensure_unit_folder' && payload.subfolder) {
-      var unitFolders = rootFolder.getFoldersByName(payload.subfolder);
+      var safeUnitSubfolder = sanitizeDriveName(payload.subfolder, 'Unidad');
+      var unitFolders = rootFolder.getFoldersByName(safeUnitSubfolder);
       var unitFolder = unitFolders.hasNext()
         ? unitFolders.next()
-        : rootFolder.createFolder(payload.subfolder);
+        : rootFolder.createFolder(safeUnitSubfolder);
       return ContentService.createTextOutput(
         JSON.stringify({
           ok: true,
@@ -102,8 +154,7 @@ function doPost(e) {
       } else {
         ss = SpreadsheetApp.create(sheetFileName);
         var createdFile = DriveApp.getFileById(ss.getId());
-        rootFolder.addFile(createdFile);
-        DriveApp.getRootFolder().removeFile(createdFile);
+        createdFile.moveTo(rootFolder);
         var initSheet = ss.getSheets()[0];
         initSheet.setName('Partes Cerrados');
         initSheet.appendRow([
@@ -165,8 +216,7 @@ function doPost(e) {
       } else {
         repSs = SpreadsheetApp.create(repSheetName);
         var repCreated = DriveApp.getFileById(repSs.getId());
-        rootFolder.addFile(repCreated);
-        DriveApp.getRootFolder().removeFile(repCreated);
+        repCreated.moveTo(rootFolder);
         var repInit = repSs.getSheets()[0];
         repInit.setName('Pendientes');
         repInit.appendRow([
@@ -296,17 +346,18 @@ function doPost(e) {
     // 3. Subida de archivos/fotos/backups organizados por subcarpeta
     var targetFolder = rootFolder;
     if (payload.subfolder) {
-      var subFolders = rootFolder.getFoldersByName(payload.subfolder);
+      var safeSubfolder = sanitizeDriveName(payload.subfolder, 'General');
+      var subFolders = rootFolder.getFoldersByName(safeSubfolder);
       targetFolder = subFolders.hasNext()
         ? subFolders.next()
-        : rootFolder.createFolder(payload.subfolder);
+        : rootFolder.createFolder(safeSubfolder);
     }
 
     var decoded = Utilities.base64Decode(payload.base64);
     var blob = Utilities.newBlob(
       decoded,
       payload.mimeType || 'application/octet-stream',
-      payload.fileName || 'archivo'
+      sanitizeDriveName(payload.fileName, 'archivo')
     );
     var file = targetFolder.createFile(blob);
 

@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Ambulance } from '../types';
+import { readLicensePlateWithAi } from '../utils/aiCopilot';
 import {
   Camera,
   Search,
@@ -23,6 +24,7 @@ export const PlateScannerModal: React.FC<PlateScannerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string>('');
+  const [scanFeedback, setScanFeedback] = useState<string>('');
   const [isScanning, setIsScanning] = useState(false);
   const [plateSearch, setPlateSearch] = useState('');
   const [capturedPreview, setCapturedPreview] = useState<string>('');
@@ -61,26 +63,40 @@ export const PlateScannerModal: React.FC<PlateScannerModalProps> = ({
     };
   }, []);
 
-  const handleCaptureFrameOrSimulate = (targetAmb?: Ambulance) => {
+  const runPlateRecognition = async (imageDataUrl: string) => {
     setIsScanning(true);
-    if (videoRef.current && cameraActive) {
-      const canvas = document.createElement('canvas');
-      canvas.width = videoRef.current.videoWidth || 640;
-      canvas.height = videoRef.current.videoHeight || 360;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-        setCapturedPreview(canvas.toDataURL('image/jpeg', 0.7));
-      }
+    setScanFeedback('');
+    const result = await readLicensePlateWithAi(imageDataUrl);
+    setIsScanning(false);
+    if (result.ok && result.plate) {
+      const matched = ambulances.find(
+        (a) => a.plate.replace(/[\s-]/g, '').toUpperCase() === result.plate
+      );
+      setPlateSearch(matched ? matched.plate : result.plate);
+      setScanFeedback(
+        matched
+          ? `✅ Matrícula reconocida: ${matched.plate} (${matched.code})`
+          : `🔍 Lectura OCR: ${result.plate}. Verifica y selecciona la unidad abajo.`
+      );
+    } else {
+      setScanFeedback(
+        result.error ||
+          'No se pudo leer la matrícula automáticamente. Escribe los números en el buscador inferior.'
+      );
     }
+  };
 
-    setTimeout(() => {
-      setIsScanning(false);
-      const chosen = targetAmb || ambulances[0];
-      if (chosen) {
-        setPlateSearch(chosen.plate);
-      }
-    }, 650);
+  const handleCaptureFrame = async () => {
+    if (!videoRef.current || !cameraActive) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = videoRef.current.videoWidth || 640;
+    canvas.height = videoRef.current.videoHeight || 360;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+    setCapturedPreview(dataUrl);
+    await runPlateRecognition(dataUrl);
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -88,19 +104,18 @@ export const PlateScannerModal: React.FC<PlateScannerModalProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      setCapturedPreview(reader.result as string);
-      setIsScanning(true);
-      // Si el nombre del archivo contiene dígitos de alguna matrícula, o tomamos coincidencia
-      const cleanName = file.name.toUpperCase();
-      const matched = ambulances.find((a) =>
-        cleanName.includes(a.plate.replace('-', '').toUpperCase())
+      const dataUrl = reader.result as string;
+      setCapturedPreview(dataUrl);
+      const cleanName = file.name.replace(/[\s-]/g, '').toUpperCase();
+      const matchedByFileName = ambulances.find((a) =>
+        cleanName.includes(a.plate.replace(/[\s-]/g, '').toUpperCase())
       );
-      setTimeout(() => {
-        setIsScanning(false);
-        if (matched) {
-          setPlateSearch(matched.plate);
-        }
-      }, 600);
+      if (matchedByFileName) {
+        setPlateSearch(matchedByFileName.plate);
+        setScanFeedback(`✅ Matrícula detectada: ${matchedByFileName.plate}`);
+      } else {
+        void runPlateRecognition(dataUrl);
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -196,16 +211,23 @@ export const PlateScannerModal: React.FC<PlateScannerModalProps> = ({
             </p>
           )}
 
+          {scanFeedback && (
+            <p className="text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 p-2.5 rounded-lg">
+              {scanFeedback}
+            </p>
+          )}
+
           {/* Botones de Captura de Cámara / Subir Foto de Matrícula */}
           <div className="flex flex-wrap items-center gap-2">
             {cameraActive && (
               <button
                 type="button"
-                onClick={() => handleCaptureFrameOrSimulate()}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
+                disabled={isScanning}
+                onClick={() => void handleCaptureFrame()}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
               >
                 <Camera className="w-4 h-4" />
-                Capturar Matrícula Ahora
+                {isScanning ? 'Leyendo matrícula...' : 'Leer Matrícula (IA)'}
               </button>
             )}
 

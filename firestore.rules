@@ -3,11 +3,30 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isStaff() {
       return request.auth != null
-        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 3;
+    }
+
+    match /ambufleet_sync/ai_config {
+      allow read: if isStaff();
+      allow write: if isStaff()
+                   && request.resource.data.geminiApiKey is string
+                   && request.resource.data.geminiApiKey.size() <= 256;
+    }
+
+    match /ambufleet_sync/drive_config {
+      allow read: if isStaff();
+      allow write: if isStaff()
+                   && request.resource.data.webhookUrl is string
+                   && request.resource.data.webhookUrl.size() <= 400
+                   && request.resource.data.secretToken is string
+                   && request.resource.data.secretToken.size() <= 256;
     }
 
     match /ambufleet_sync/{docId} {
-      allow read, write: if isStaff();
+      allow read: if isStaff();
+      allow write: if isStaff() && docId != 'ai_config' && docId != 'drive_config';
     }
 
     match /ambufleet_public/{docId} {
@@ -16,13 +35,26 @@ service cloud.firestore {
     }
 
     match /ambufleet_unit_reports/{reportId} {
-      allow create: if request.resource.data.status == 'pending'
+      allow create: if request.resource.data.keys().hasOnly([
+                      'id', 'ambulanceId', 'ambulanceCode', 'plate',
+                      'reporterName', 'mileage', 'reportType', 'urgency',
+                      'description', 'photos', 'date', 'createdAtIso', 'status'
+                    ])
+                    && request.resource.data.status == 'pending'
                     && request.resource.data.plate is string
                     && request.resource.data.plate.size() >= 4
                     && request.resource.data.plate.size() <= 20
+                    && request.resource.data.reporterName is string
+                    && request.resource.data.reporterName.size() > 0
+                    && request.resource.data.reporterName.size() <= 120
+                    && request.resource.data.urgency in ['Normal', 'Prioritaria', 'Inmovilización Inmediata']
                     && request.resource.data.description is string
                     && request.resource.data.description.size() > 0
                     && request.resource.data.description.size() <= 2000
+                    && (!('mileage' in request.resource.data)
+                        || (request.resource.data.mileage is number
+                            && request.resource.data.mileage >= 0
+                            && request.resource.data.mileage <= 5000000))
                     && (!('photos' in request.resource.data)
                         || (request.resource.data.photos is list
                             && request.resource.data.photos.size() <= 4));
@@ -38,7 +70,12 @@ service cloud.firestore {
       allow write: if isStaff()
                    && request.resource.data.ambulanceId is string
                    && request.resource.data.docType is string
-                   && request.resource.data.fileDataUrl is string;
+                   && request.resource.data.fileDataUrl is string
+                   && request.resource.data.fileDataUrl.size() <= 900000;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

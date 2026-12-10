@@ -14,10 +14,13 @@ import { DEFAULT_CHECKLIST_TEMPLATE } from '../constants/checklistTemplate';
 import { SignaturePad } from './SignaturePad';
 import { PlateScannerModal } from './PlateScannerModal';
 import { VoiceDictationButton } from './VoiceDictationButton';
+import { DriveImage } from './DriveImage';
 import {
+  csvCell,
   shareChecklistViaWhatsApp,
   printChecklistReport,
 } from '../utils/shareAndPrint';
+import { getLocalDateString } from '../utils/dateUtils';
 import { compressImageFile } from '../utils/imageCompression';
 import {
   ClipboardCheck,
@@ -212,7 +215,7 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
     onSubmitChecklist(
       {
         ambulanceId: selectedAmb.id,
-        date: new Date().toISOString().split('T')[0],
+        date: getLocalDateString(),
         inspectorName,
         mileageAtInspection: mileageInput,
         overallUrgency,
@@ -272,10 +275,6 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
   }, [closedReports, dbSearch, dbAmbFilter, dbFromDate, dbToDate]);
 
   const handleExportClosedCsv = () => {
-    const escapeCell = (val: string | number | undefined) => {
-      const s = String(val ?? '').replace(/"/g, '""');
-      return `"${s}"`;
-    };
     const headers = [
       'ID',
       'Fecha Cierre',
@@ -311,17 +310,19 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
         r.anomalies.join(' | '),
         r.resolution,
       ]
-        .map(escapeCell)
+        .map(csvCell)
         .join(';')
     );
-    const csvContent = '\uFEFF' + [headers.map(escapeCell).join(';'), ...rows].join('\n');
+    const csvContent = '\uFEFF' + [headers.map(csvCell).join(';'), ...rows].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `base_datos_partes_cerrados_${new Date().toISOString().split('T')[0]}.csv`;
+    a.download = `base_datos_partes_cerrados_${getLocalDateString()}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -1023,7 +1024,7 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
                               </p>
                             )}
                             {an.photoUrl && (
-                              <img
+                              <DriveImage
                                 src={an.photoUrl}
                                 alt={an.label}
                                 onClick={() =>
@@ -1083,7 +1084,7 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
                         </span>
                         <div className="flex flex-wrap gap-2">
                           {chk.photos.map((ph, idx) => (
-                            <img
+                            <DriveImage
                               key={idx}
                               src={ph}
                               alt={`Foto ${idx + 1}`}
@@ -1100,7 +1101,7 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
                         <span className="text-[10px] font-bold uppercase text-slate-400 block">
                           Firmado por {chk.inspectorName}
                         </span>
-                        <img
+                        <DriveImage
                           src={chk.inspectorSignature}
                           alt="Firma responsable flota"
                           className="h-12 object-contain mt-1"
@@ -1330,7 +1331,7 @@ export const ChecklistView: React.FC<ChecklistViewProps> = ({
           className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 z-50"
         >
           <div className="max-w-2xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl">
-            <img
+            <DriveImage
               src={previewImageModal}
               alt="Evidencia ampliada"
               className="w-full max-h-[75vh] object-contain bg-slate-900"

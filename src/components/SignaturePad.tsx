@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { Eraser, PenTool, CheckCircle2 } from 'lucide-react';
+import { resolveDriveMediaSrc } from '../utils/driveMedia';
 
 interface SignaturePadProps {
   label: string;
@@ -30,15 +31,23 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
       return;
     }
 
-    if (value.startsWith('data:image/')) {
-      const img = new Image();
-      img.onload = () => {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        setHasDrawn(true);
-      };
-      img.src = value;
-    }
+    let cancelled = false;
+    void resolveDriveMediaSrc(value).then((resolved) => {
+      if (cancelled || !resolved) return;
+      if (resolved.startsWith('data:image/') || resolved.startsWith('https://')) {
+        const img = new Image();
+        img.onload = () => {
+          if (cancelled) return;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setHasDrawn(true);
+        };
+        img.src = resolved;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [value]);
 
   const getCoordinates = (

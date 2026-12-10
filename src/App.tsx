@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Ambulance,
   AmbulanceStatus,
@@ -71,6 +71,7 @@ import {
   pullFleetStateFromFirebase,
   subscribeFleetRealtime,
   ensureFirebaseAuthSession,
+  onFirebaseAuthChanged,
   signInFirebaseWithEmail,
   signOutFirebase,
   publishPublicPlates,
@@ -83,6 +84,8 @@ import {
   uploadVehicleDocToStorage,
   saveSharedGeminiApiKeyToFirebase,
   subscribeSharedGeminiApiKey,
+  saveSharedDriveConfigToFirebase,
+  subscribeSharedDriveConfig,
 } from './utils/firebaseSync';
 import { saveGeminiFreeKey } from './utils/aiAssistant';
 const UnitReportView = lazy(() =>
@@ -107,7 +110,8 @@ import { ensureAmbulanceDocuments } from './utils/expiryAlerts';
 import {
   getDriveWebhookUrl,
   getDriveSecretToken,
-  uploadDataUrlToUnitFolder,
+  saveDriveWebhookUrl,
+  saveDriveSecretToken,
   uploadToGoogleDrive,
   ensureUnitDriveFolder,
   openGoogleDriveFolder,
@@ -116,9 +120,18 @@ import {
   markUnitReportImportedInDrive,
 } from './utils/driveSync';
 import {
+  buildDriveMediaRef,
+  cacheDriveMediaLocally,
+  isDriveHardDriveConfigured,
+  isDriveMediaRef,
+  resolveDriveMediaSrc,
+  uploadDataUrlToDriveHardDrive,
+} from './utils/driveMedia';
+import {
   loadPendingSyncKeys,
   savePendingSyncKeys,
   mergeCollectionById,
+  stampEntityUpdate,
 } from './utils/syncMerge';
 import { recordAppError } from './utils/errorLogger';
 import {
@@ -170,10 +183,22 @@ const BreakdownReportModal = lazy(() =>
     default: m.BreakdownReportModal,
   }))
 );
-import { GlobalSearchModal } from './components/GlobalSearchModal';
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({
+    default: m.GlobalSearchModal,
+  }))
+);
 import { AlertCenterModal, buildUnifiedAlerts } from './components/AlertCenterModal';
-import { AuditLogModal } from './components/AuditLogModal';
-import { HelpAndOnboardingModal } from './components/HelpAndOnboardingModal';
+const AuditLogModal = lazy(() =>
+  import('./components/AuditLogModal').then((m) => ({
+    default: m.AuditLogModal,
+  }))
+);
+const HelpAndOnboardingModal = lazy(() =>
+  import('./components/HelpAndOnboardingModal').then((m) => ({
+    default: m.HelpAndOnboardingModal,
+  }))
+);
 import { PizarraView, PizarraTodoItem, collectUnitTodos } from './components/PizarraView';
 import {
   PizarraPartDraft,
@@ -181,9 +206,21 @@ import {
 } from './utils/pizarraWorkOrderHelpers';
 import { AiProposedAction } from './utils/aiCopilot';
 import { LoginScreen } from './components/auth/LoginScreen';
-import { ManagerPinModal } from './components/modals/ManagerPinModal';
-import { BackupAndSyncModal } from './components/modals/BackupAndSyncModal';
-import { SyncDiagnosticsModal } from './components/modals/SyncDiagnosticsModal';
+const ManagerPinModal = lazy(() =>
+  import('./components/modals/ManagerPinModal').then((m) => ({
+    default: m.ManagerPinModal,
+  }))
+);
+const BackupAndSyncModal = lazy(() =>
+  import('./components/modals/BackupAndSyncModal').then((m) => ({
+    default: m.BackupAndSyncModal,
+  }))
+);
+const SyncDiagnosticsModal = lazy(() =>
+  import('./components/modals/SyncDiagnosticsModal').then((m) => ({
+    default: m.SyncDiagnosticsModal,
+  }))
+);
 import { PwaUpdateBanner } from './components/modals/PwaUpdateBanner';
 import {
   IncomingUnitAlertBanner,
@@ -202,6 +239,7 @@ type ActiveTab =
   | 'parts';
 
 const AUTH_SESSION_KEY = `${STORAGE_KEY}_authenticated`;
+const AUTH_MODE_KEY = `${STORAGE_KEY}_auth_mode`;
 
 export function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
@@ -222,7 +260,7 @@ export function App() {
   const [fleetSubTab, setFleetSubTab] = useState<'vehicles' | 'preventive'>('vehicles');
   const [ordersSubTab, setOrdersSubTab] = useState<'orders' | 'workshops'>('orders');
   const [currentRole, setCurrentRole] = useState<UserRole>(() =>
-    safeLoadFromStorage<UserRole>(`${STORAGE_KEY}_role`, 'Encargado')
+    safeLoadFromStorage<UserRole>(`${STORAGE_KEY}_role`, 'Operador')
   );
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showSyncDiagnostics, setShowSyncDiagnostics] = useState(false);
@@ -394,6 +432,7 @@ export function App() {
 
     let unsubscribe: (() => void) | undefined;
     let unsubscribeAiConfig: (() => void) | undefined;
+    let unsubscribeDriveConfig: (() => void) | undefined;
     let cancelled = false;
 
     const startRealtime = async () => {
@@ -406,6 +445,21 @@ export function App() {
       unsubscribeAiConfig = subscribeSharedGeminiApiKey(
         (remoteGeminiKey) => {
           saveGeminiFreeKey(remoteGeminiKey);
+        },
+        pid,
+        key
+      );
+
+      unsubscribeDriveConfig = subscribeSharedDriveConfig(
+        (remoteDriveCfg) => {
+          if (remoteDriveCfg.webhookUrl) {
+            saveDriveWebhookUrl(remoteDriveCfg.webhookUrl);
+            setDriveWebhookUrl(remoteDriveCfg.webhookUrl);
+          }
+          if (remoteDriveCfg.secretToken) {
+            saveDriveSecretToken(remoteDriveCfg.secretToken);
+            setDriveSecretToken(remoteDriveCfg.secretToken);
+          }
         },
         pid,
         key
@@ -506,6 +560,7 @@ export function App() {
       cancelled = true;
       if (unsubscribe) unsubscribe();
       if (unsubscribeAiConfig) unsubscribeAiConfig();
+      if (unsubscribeDriveConfig) unsubscribeDriveConfig();
     };
   }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline]);
 
@@ -670,8 +725,23 @@ export function App() {
         });
       }
 
-      if (newlyCreatedAmbs.length > 0) {
-        const updatedAmbs = [...ambulancesRef.current, ...newlyCreatedAmbs];
+      const nowIso = new Date().toISOString();
+      const baseAmbs =
+        newlyCreatedAmbs.length > 0
+          ? [...ambulancesRef.current, ...newlyCreatedAmbs.map((a) => stampEntityUpdate(a, nowIso))]
+          : ambulancesRef.current;
+
+      const updatedAmbs =
+        mileageUpdates.size > 0
+          ? baseAmbs.map((a) => {
+              const nextKm = mileageUpdates.get(a.id);
+              return nextKm && nextKm > a.mileage
+                ? stampEntityUpdate({ ...a, mileage: nextKm }, nowIso)
+                : a;
+            })
+          : baseAmbs;
+
+      if (newlyCreatedAmbs.length > 0 || mileageUpdates.size > 0) {
         ambulancesRef.current = updatedAmbs;
         setAmbulances(updatedAmbs);
       }
@@ -683,65 +753,72 @@ export function App() {
 
       if (incoming.length === 0) return;
 
+      const stampedIncoming = incoming.map((inc) => stampEntityUpdate(inc, nowIso));
       const nextChecklists = [
-        ...incoming,
+        ...stampedIncoming,
         ...checklistsRef.current.filter(
-          (c) => !incoming.some((inc) => inc.id === c.id)
+          (c) => !stampedIncoming.some((inc) => inc.id === c.id)
         ),
       ];
       checklistsRef.current = nextChecklists;
       setChecklists(nextChecklists);
 
-      if (mileageUpdates.size > 0) {
-        setAmbulances((prev) =>
-          prev.map((a) => {
-            const nextKm = mileageUpdates.get(a.id);
-            return nextKm && nextKm > a.mileage ? { ...a, mileage: nextKm } : a;
-          })
-        );
-      }
-
-      setAuditLogs((prev) => [
-        ...incoming.map((inc) => ({
-          id: `audit-${Date.now()}-${inc.id}`,
-          timestamp: new Date().toISOString(),
-          role: currentRole,
-          action: 'Parte rápido recibido',
-          target: inc.inspectorName,
-          details: inc.generalObservations,
-        })),
-        ...prev,
-      ].slice(0, 200));
-
-      setFirebaseStatusMsg(
-        `🚨 Recibido(s) ${incoming.length} parte(s) de avería desde unidad.`
+      setAuditLogs((prev) =>
+        [
+          ...stampedIncoming.map((inc) => ({
+            id: `audit-${Date.now()}-${inc.id}`,
+            timestamp: nowIso,
+            updatedAt: nowIso,
+            role: currentRole,
+            action: 'Parte rápido recibido',
+            target: inc.inspectorName,
+            details: inc.generalObservations,
+          })),
+          ...prev,
+        ].slice(0, 400)
       );
 
-      // Persistir checklists (y nuevas unidades si las hubiera) en Firebase antes de marcar el parte rápido como importado
+      setFirebaseStatusMsg(
+        `🚨 Recibido(s) ${stampedIncoming.length} parte(s) de avería desde unidad.`
+      );
+
+      // Persistir checklists (y unidades nuevas/km actualizados) en Firebase y marcar imported SOLO tras confirmar res.ok
       const keysToSyncNow: FleetCollectionKey[] =
-        newlyCreatedAmbs.length > 0
+        newlyCreatedAmbs.length > 0 || mileageUpdates.size > 0
           ? ['ambulances', 'checklists']
           : ['checklists'];
+      const latestSnap = prevSyncSnapshotRef.current;
       void pushFleetStateToFirebase(
         {
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
           updatedByRole: currentRole,
-          ambulances: ambulancesRef.current,
-          workshops,
-          preventiveSchedules,
+          ambulances: updatedAmbs,
+          workshops: latestSnap?.workshops ?? workshops,
+          preventiveSchedules: latestSnap?.preventiveSchedules ?? preventiveSchedules,
           checklists: nextChecklists,
-          workOrders,
-          spareParts,
-          stockMovements,
-          auditLogs,
+          workOrders: latestSnap?.workOrders ?? workOrders,
+          spareParts: latestSnap?.spareParts ?? spareParts,
+          stockMovements: latestSnap?.stockMovements ?? stockMovements,
+          auditLogs: latestSnap?.auditLogs ?? auditLogs,
         },
         pid,
         key,
         keysToSyncNow
-      ).finally(() => {
-        for (const inc of incoming) {
-          if (fromDrive) void markUnitReportImportedInDrive(inc.id);
-          else void markUnitReportImported(inc.id, pid, key);
+      ).then((res) => {
+        if (res.ok) {
+          for (const inc of stampedIncoming) {
+            if (fromDrive) void markUnitReportImportedInDrive(inc.id);
+            else void markUnitReportImported(inc.id, pid, key);
+          }
+        } else {
+          keysToSyncNow.forEach((k) => dirtyKeysRef.current.add(k));
+          const pending = Array.from(dirtyKeysRef.current);
+          savePendingSyncKeys(pending);
+          setPendingSyncKeys(pending);
+          recordAppError(
+            'IncomingUnitReportSync',
+            res.error || 'No se pudo persistir el parte entrante en Firebase'
+          );
         }
       });
     };
@@ -1045,7 +1122,18 @@ export function App() {
           idbGet<AuditLogEntry[]>(`${STORAGE_KEY}_audit`),
         ]);
       if (cancelled) return;
-      isApplyingRemoteRef.current = true;
+      const didHydrateAny =
+        (Array.isArray(idbAmbs) && idbAmbs.length > 0) ||
+        (Array.isArray(idbWs) && idbWs.length > 0) ||
+        (Array.isArray(idbPrev) && idbPrev.length > 0) ||
+        (Array.isArray(idbChk) && idbChk.length > 0) ||
+        (Array.isArray(idbWo) && idbWo.length > 0) ||
+        (Array.isArray(idbParts) && idbParts.length > 0) ||
+        (Array.isArray(idbMovs) && idbMovs.length > 0) ||
+        (Array.isArray(idbAudit) && idbAudit.length > 0);
+      if (didHydrateAny) {
+        isApplyingRemoteRef.current = true;
+      }
       if (Array.isArray(idbAmbs) && idbAmbs.length > 0) {
         setAmbulances(hydrateAmbulancesWithFullFleet(idbAmbs));
       }
@@ -1071,6 +1159,49 @@ export function App() {
     };
   }, []);
 
+  // Vigilar cambios de sesión de Firebase Auth cuando el usuario inició sesión con Email
+  useEffect(() => {
+    if (!isAuthenticated || !cloudConfig.enabled || !isOnline) return;
+    let authMode: string | null = null;
+    try {
+      authMode =
+        sessionStorage.getItem(AUTH_MODE_KEY) || localStorage.getItem(AUTH_MODE_KEY);
+    } catch {
+      authMode = null;
+    }
+    if (authMode !== 'firebase') return;
+
+    const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+    let sawSignedIn = false;
+    const unsubscribe = onFirebaseAuthChanged(
+      (user) => {
+        if (user && !user.isAnonymous) {
+          sawSignedIn = true;
+        } else if (sawSignedIn && !user) {
+          setIsAuthenticated(false);
+          try {
+            sessionStorage.removeItem(AUTH_SESSION_KEY);
+            localStorage.removeItem(AUTH_SESSION_KEY);
+            sessionStorage.removeItem(AUTH_MODE_KEY);
+            localStorage.removeItem(AUTH_MODE_KEY);
+          } catch {
+            // ignorar
+          }
+        }
+      },
+      pid,
+      key
+    );
+    return () => unsubscribe();
+  }, [
+    isAuthenticated,
+    cloudConfig.enabled,
+    cloudConfig.firebaseProjectId,
+    cloudConfig.firebaseApiKey,
+    isOnline,
+  ]);
+
   const recordStockMovement = (
     part: SparePart,
     type: StockMovementType,
@@ -1080,10 +1211,10 @@ export function App() {
     notes?: string
   ) => {
     const now = new Date();
-    const formattedDate = `${now.toISOString().split('T')[0]} ${now
+    const formattedDate = `${getLocalDateString(now)} ${now
       .toTimeString()
       .slice(0, 5)}`;
-    const newMov: StockMovement = {
+    const newMov: StockMovement = stampEntityUpdate({
       id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       date: formattedDate,
       partId: part.id,
@@ -1094,7 +1225,7 @@ export function App() {
       targetReference,
       notes,
       performedBy,
-    };
+    });
     setStockMovements((prev) => [newMov, ...prev]);
   };
 
@@ -1105,10 +1236,10 @@ export function App() {
       ...newAmb,
       id: newId,
     };
-    const created: Ambulance = {
+    const created: Ambulance = stampEntityUpdate({
       ...baseCreated,
       documents: ensureAmbulanceDocuments(baseCreated),
-    };
+    });
     setAmbulances((prev) => [...prev, created]);
     logAudit('Alta de unidad', `${created.code} (${created.plate})`, `${created.brand} ${created.model}`);
     if (isOnline) {
@@ -1117,7 +1248,9 @@ export function App() {
           if (res.ok && res.folderUrl) {
             setAmbulances((prev) =>
               prev.map((a) =>
-                a.id === newId ? { ...a, driveFolderUrl: res.folderUrl } : a
+                a.id === newId
+                  ? stampEntityUpdate({ ...a, driveFolderUrl: res.folderUrl })
+                  : a
               )
             );
           }
@@ -1137,7 +1270,9 @@ export function App() {
     if (res.ok && res.folderUrl) {
       setAmbulances((prev) =>
         prev.map((a) =>
-          a.id === amb.id ? { ...a, driveFolderUrl: res.folderUrl } : a
+          a.id === amb.id
+            ? stampEntityUpdate({ ...a, driveFolderUrl: res.folderUrl })
+            : a
         )
       );
       window.open(res.folderUrl, '_blank', 'noopener,noreferrer');
@@ -1172,7 +1307,7 @@ export function App() {
   ) => {
     const target = ambulances.find((a) => a.id === id);
     setAmbulances((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, ...patch } : a))
+      prev.map((a) => (a.id === id ? stampEntityUpdate({ ...a, ...patch }) : a))
     );
     if (target) {
       logAudit(
@@ -1189,13 +1324,15 @@ export function App() {
       logAudit('Cambio de estado', `${target.code} (${target.plate})`, `${target.status} -> ${status}`);
     }
     setAmbulances((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, status } : a))
+      prev.map((a) => (a.id === id ? stampEntityUpdate({ ...a, status }) : a))
     );
   };
 
   const handleUpdateMileage = (id: string, newMileage: number) => {
     setAmbulances((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, mileage: newMileage } : a))
+      prev.map((a) =>
+        a.id === id ? stampEntityUpdate({ ...a, mileage: newMileage }) : a
+      )
     );
   };
 
@@ -1215,13 +1352,13 @@ export function App() {
           if (doc.type === 'Seguro') return { ...doc, expiryDate: insuranceExpiry };
           return doc;
         });
-        return {
+        return stampEntityUpdate({
           ...a,
           itvExpiry,
           sanitaryCertExpiry,
           insuranceExpiry,
           documents: docs,
-        };
+        });
       })
     );
   };
@@ -1234,7 +1371,9 @@ export function App() {
     const prevDoc = targetAmb?.documents?.find((d) => d.type === updatedDoc.type);
     const docWithFlag: VehicleDocument = {
       ...updatedDoc,
-      hasStoredFile: Boolean(updatedDoc.fileDataUrl || updatedDoc.hasStoredFile),
+      hasStoredFile: Boolean(
+        updatedDoc.fileDataUrl || updatedDoc.driveFileId || updatedDoc.hasStoredFile
+      ),
     };
 
     setAmbulances((prev) =>
@@ -1244,7 +1383,7 @@ export function App() {
         const nextDocs = currentDocs.map((d) =>
           d.type === updatedDoc.type ? docWithFlag : d
         );
-        return {
+        return stampEntityUpdate({
           ...a,
           itvExpiry:
             updatedDoc.type === 'ITV' ? updatedDoc.expiryDate : a.itvExpiry,
@@ -1257,7 +1396,7 @@ export function App() {
               ? updatedDoc.expiryDate
               : a.insuranceExpiry,
           documents: nextDocs,
-        };
+        });
       })
     );
 
@@ -1269,13 +1408,15 @@ export function App() {
       const pid =
         cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
       const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+      const rawDataUrl = updatedDoc.fileDataUrl;
 
-      if (cloudConfig.enabled && isOnline) {
+      const fallbackToFirebase = () => {
+        if (!cloudConfig.enabled || !isOnline) return;
         void uploadVehicleDocToStorage(
           `${targetAmb.code}_${targetAmb.plate}`,
           updatedDoc.type,
           updatedDoc.fileName || 'documento',
-          updatedDoc.fileDataUrl,
+          rawDataUrl,
           pid,
           key
         ).then((storageRes) => {
@@ -1284,14 +1425,14 @@ export function App() {
               prev.map((a) => {
                 if (a.id !== ambulanceId) return a;
                 const currentDocs = ensureAmbulanceDocuments(a);
-                return {
+                return stampEntityUpdate({
                   ...a,
                   documents: currentDocs.map((d) =>
                     d.type === updatedDoc.type
                       ? { ...d, fileUrl: storageRes.fileUrl }
                       : d
                   ),
-                };
+                });
               })
             );
           }
@@ -1301,39 +1442,51 @@ export function App() {
           ambulanceId,
           updatedDoc.type,
           updatedDoc.fileName || 'documento',
-          updatedDoc.fileDataUrl,
+          rawDataUrl,
           pid,
           key
         );
-      }
+      };
 
-      if (isOnline) {
-        const mimeMatch = updatedDoc.fileDataUrl.match(/^data:([^;]+);base64,/);
+      if (isOnline && isDriveHardDriveConfigured()) {
+        const mimeMatch = rawDataUrl.match(/^data:([^;]+);base64,/);
         const mimeType = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
         void uploadToGoogleDrive({
           fileName: `${updatedDoc.type}_${updatedDoc.fileName || 'documento'}`,
           mimeType,
-          base64Content: updatedDoc.fileDataUrl,
+          base64Content: rawDataUrl,
           subfolder: `${targetAmb.code} (${targetAmb.plate})`,
         }).then((driveRes) => {
-          if (driveRes.ok && (driveRes.fileUrl || driveRes.folderUrl)) {
+          if (driveRes.ok && (driveRes.fileId || driveRes.fileUrl || driveRes.folderUrl)) {
+            if (driveRes.fileId) {
+              void cacheDriveMediaLocally(driveRes.fileId, rawDataUrl);
+            }
             setAmbulances((prev) =>
               prev.map((a) => {
                 if (a.id !== ambulanceId) return a;
                 const currentDocs = ensureAmbulanceDocuments(a);
-                return {
+                return stampEntityUpdate({
                   ...a,
                   driveFolderUrl: driveRes.folderUrl || a.driveFolderUrl,
                   documents: currentDocs.map((d) =>
                     d.type === updatedDoc.type
-                      ? { ...d, fileUrl: driveRes.fileUrl || d.fileUrl }
+                      ? {
+                          ...d,
+                          driveFileId: driveRes.fileId || d.driveFileId,
+                          fileUrl: driveRes.fileUrl || d.fileUrl,
+                          hasStoredFile: true,
+                        }
                       : d
                   ),
-                };
+                });
               })
             );
+          } else {
+            fallbackToFirebase();
           }
         });
+      } else {
+        fallbackToFirebase();
       }
     }
   };
@@ -1345,6 +1498,30 @@ export function App() {
     const localAmb = ambulancesRef.current.find((a) => a.id === ambulanceId);
     const localDoc = localAmb?.documents?.find((d) => d.type === docType);
     if (localDoc?.fileDataUrl) return localDoc.fileDataUrl;
+
+    if (localDoc?.driveFileId) {
+      const fromDrive = await resolveDriveMediaSrc(
+        buildDriveMediaRef(localDoc.driveFileId)
+      );
+      if (fromDrive) {
+        setAmbulances((prev) =>
+          prev.map((a) => {
+            if (a.id !== ambulanceId) return a;
+            const currentDocs = ensureAmbulanceDocuments(a);
+            return {
+              ...a,
+              documents: currentDocs.map((d) =>
+                d.type === docType
+                  ? { ...d, fileDataUrl: fromDrive, hasStoredFile: true }
+                  : d
+              ),
+            };
+          })
+        );
+        return fromDrive;
+      }
+    }
+
     if (!cloudConfig.enabled || !isOnline) return null;
 
     const pid =
@@ -1966,7 +2143,7 @@ export function App() {
   const handleAddSchedule = (sched: Omit<PreventiveSchedule, 'id'>) => {
     setPreventiveSchedules((prev) => [
       ...prev,
-      { ...sched, id: `prev-${Date.now()}` },
+      stampEntityUpdate({ ...sched, id: `prev-${Date.now()}` }),
     ]);
   };
 
@@ -1974,18 +2151,18 @@ export function App() {
     items: Omit<PreventiveSchedule, 'id'>[]
   ) => {
     const baseTs = Date.now();
+    const nowIso = new Date().toISOString();
     setPreventiveSchedules((prev) => [
       ...prev,
-      ...items.map((item, idx) => ({
-        ...item,
-        id: `prev-${baseTs}-${idx}`,
-      })),
+      ...items.map((item, idx) =>
+        stampEntityUpdate({ ...item, id: `prev-${baseTs}-${idx}` }, nowIso)
+      ),
     ]);
   };
 
   const handleUpdateSchedule = (updated: PreventiveSchedule) => {
     setPreventiveSchedules((prev) =>
-      prev.map((s) => (s.id === updated.id ? updated : s))
+      prev.map((s) => (s.id === updated.id ? stampEntityUpdate(updated) : s))
     );
   };
 
@@ -2004,13 +2181,13 @@ export function App() {
     setPreventiveSchedules((prev) =>
       prev.map((s) =>
         s.id === scheduleId
-          ? {
+          ? stampEntityUpdate({
               ...s,
               lastDoneKm: currentKm,
               nextDueKm: s.intervalKm ? currentKm + s.intervalKm : undefined,
               lastDoneDate: today,
               nextDueDate,
-            }
+            })
           : s
       )
     );
@@ -2020,8 +2197,8 @@ export function App() {
     const amb = ambulances.find((a) => a.id === sched.ambulanceId);
     if (!amb) return;
 
-    const today = new Date().toISOString().split('T')[0];
-    const newWo: WorkOrder = {
+    const today = getLocalDateString();
+    const newWo: WorkOrder = stampEntityUpdate({
       id: `wo-${Date.now()}`,
       code: getNextWorkOrderCode(workOrders),
       ambulanceId: amb.id,
@@ -2040,7 +2217,7 @@ export function App() {
       partsUsed: [],
       workshopReport: '',
       warranty: '6 meses en mantenimiento preventivo',
-    };
+    });
 
     setWorkOrders((prev) => [newWo, ...prev]);
     setActiveTab('workorders');
@@ -2062,9 +2239,9 @@ export function App() {
             .join(', ')}`
         : '';
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateString();
     const newWoId = `wo-${Date.now()}`;
-    const newWo: WorkOrder = {
+    const newWo: WorkOrder = stampEntityUpdate({
       id: newWoId,
       code: getNextWorkOrderCode(workOrders),
       ambulanceId: amb.id,
@@ -2093,17 +2270,17 @@ export function App() {
       sourceChecklistId: chk.id,
       photos: chk.photos,
       inspectorSignature: chk.inspectorSignature,
-    };
+    });
 
     setWorkOrders((prev) => [newWo, ...prev]);
     setChecklists((prev) =>
       prev.map((c) =>
         c.id === chk.id
-          ? {
+          ? stampEntityUpdate({
               ...c,
               workshopStatus: 'Orden Externa Creada',
               linkedWorkOrderId: newWoId,
-            }
+            })
           : c
       )
     );
@@ -2116,27 +2293,49 @@ export function App() {
     autoCreateWorkOrder: boolean,
     updatedOnboardQtys: Record<string, number>
   ) => {
-    const newChk: FleetChecklist = {
+    const newChk: FleetChecklist = stampEntityUpdate({
       ...checklistData,
       id: `chk-rep-${Date.now()}`,
-    };
+    });
 
     const targetAmb = ambulances.find((a) => a.id === checklistData.ambulanceId);
-    if (targetAmb && checklistData.photos && checklistData.photos.length > 0) {
+    if (
+      targetAmb &&
+      checklistData.photos &&
+      checklistData.photos.length > 0 &&
+      isDriveHardDriveConfigured()
+    ) {
       const folder = `${targetAmb.code} (${targetAmb.plate})`;
       checklistData.photos.forEach((photoUrl, idx) => {
-        uploadDataUrlToUnitFolder(
-          folder,
-          `Checklist_${checklistData.date}_foto_${idx + 1}.jpg`,
-          photoUrl
-        );
+        if (!photoUrl.startsWith('data:')) return;
+        void uploadDataUrlToDriveHardDrive({
+          dataUrl: photoUrl,
+          fileName: `Checklist_${checklistData.date}_foto_${idx + 1}.jpg`,
+          subfolder: folder,
+        }).then((resolvedRef) => {
+          if (!isDriveMediaRef(resolvedRef)) return;
+          setChecklists((prev) =>
+            prev.map((c) => {
+              if (c.id !== newChk.id || !c.photos) return c;
+              let changed = false;
+              const nextPhotos = c.photos.map((p) => {
+                if (!changed && p === photoUrl) {
+                  changed = true;
+                  return resolvedRef;
+                }
+                return p;
+              });
+              return changed ? stampEntityUpdate({ ...c, photos: nextPhotos }) : c;
+            })
+          );
+        });
       });
     }
 
     setAmbulances((prev) =>
       prev.map((a) => {
         if (a.id !== checklistData.ambulanceId) return a;
-        return {
+        return stampEntityUpdate({
           ...a,
           mileage: Math.max(a.mileage, checklistData.mileageAtInspection),
           status: autoCreateWorkOrder
@@ -2151,7 +2350,7 @@ export function App() {
                 ? updatedOnboardQtys[p.partId]
                 : p.currentQty,
           })),
-        };
+        });
       })
     );
 
@@ -2166,13 +2365,13 @@ export function App() {
   const handleAddWorkshop = (wsData: Omit<ExternalWorkshop, 'id'>) => {
     setWorkshops((prev) => [
       ...prev,
-      { ...wsData, id: `ws-${Date.now()}` },
+      stampEntityUpdate({ ...wsData, id: `ws-${Date.now()}` }),
     ]);
   };
 
   const handleUpdateWorkshop = (updated: ExternalWorkshop) => {
     setWorkshops((prev) =>
-      prev.map((w) => (w.id === updated.id ? updated : w))
+      prev.map((w) => (w.id === updated.id ? stampEntityUpdate(updated) : w))
     );
   };
 
@@ -2182,11 +2381,11 @@ export function App() {
 
   // --- Handlers Órdenes de Reparación Externas ---
   const handleCreateWorkOrder = (woData: Omit<WorkOrder, 'id' | 'code'>) => {
-    const newWo: WorkOrder = {
+    const newWo: WorkOrder = stampEntityUpdate({
       ...woData,
       id: `wo-${Date.now()}`,
       code: getNextWorkOrderCode(workOrders),
-    };
+    });
     setWorkOrders((prev) => [newWo, ...prev]);
     const ambTarget = ambulances.find((a) => a.id === woData.ambulanceId);
     logAudit(
@@ -2228,13 +2427,16 @@ export function App() {
     setChecklists((prev) =>
       prev.map((c) =>
         c.id === checklistId
-          ? {
-              ...c,
-              workshopStatus: 'Cerrada / Resuelta',
-              closedAt: today,
-              closedBy,
-              closingResolution: resolution.trim() || 'Resuelto y cerrado.',
-            }
+          ? stampEntityUpdate(
+              {
+                ...c,
+                workshopStatus: 'Cerrada / Resuelta',
+                closedAt: today,
+                closedBy,
+                closingResolution: resolution.trim() || 'Resuelto y cerrado.',
+              },
+              nowIso
+            )
           : c
       )
     );
@@ -2295,12 +2497,12 @@ export function App() {
     if (wo && wo.status !== status) {
       logAudit('Estado orden taller', wo.code, `${wo.status} -> ${status}`);
     }
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateString();
 
     setWorkOrders((prev) =>
       prev.map((w) =>
         w.id === woId
-          ? {
+          ? stampEntityUpdate({
               ...w,
               status,
               exitDate:
@@ -2309,7 +2511,7 @@ export function App() {
                   : w.exitDate,
               completedAt:
                 status === 'Cerrada' ? today : w.completedAt,
-            }
+            })
           : w
       )
     );
@@ -2327,7 +2529,7 @@ export function App() {
         setAmbulances((prev) =>
           prev.map((a) =>
             a.id === wo.ambulanceId
-              ? {
+              ? stampEntityUpdate({
                   ...a,
                   status:
                     a.status === 'Fuera de servicio'
@@ -2337,7 +2539,7 @@ export function App() {
                       : 'Disponible',
                   lastServiceDate: today,
                   lastServiceMileage: a.mileage,
-                }
+                })
               : a
           )
         );
@@ -2524,22 +2726,40 @@ export function App() {
     workshopConformitySignature?: string,
     newPhotoUrl?: string
   ) => {
-    if (newPhotoUrl) {
+    if (newPhotoUrl && newPhotoUrl.startsWith('data:') && isDriveHardDriveConfigured()) {
       const wo = workOrders.find((w) => w.id === woId);
       const amb = wo ? ambulances.find((a) => a.id === wo.ambulanceId) : undefined;
       if (wo && amb) {
-        uploadDataUrlToUnitFolder(
-          `${amb.code} (${amb.plate})`,
-          `Orden_${wo.code}_${getLocalDateString()}.jpg`,
-          newPhotoUrl
-        );
+        void uploadDataUrlToDriveHardDrive({
+          dataUrl: newPhotoUrl,
+          fileName: `Orden_${wo.code}_${getLocalDateString()}.jpg`,
+          subfolder: `${amb.code} (${amb.plate})`,
+        }).then((resolvedRef) => {
+          if (!isDriveMediaRef(resolvedRef)) return;
+          setWorkOrders((prev) =>
+            prev.map((item) => {
+              if (item.id !== woId || !item.photos) return item;
+              let changed = false;
+              const nextPhotos = item.photos.map((p) => {
+                if (!changed && p === newPhotoUrl) {
+                  changed = true;
+                  return resolvedRef;
+                }
+                return p;
+              });
+              return changed
+                ? stampEntityUpdate({ ...item, photos: nextPhotos })
+                : item;
+            })
+          );
+        });
       }
     }
 
     setWorkOrders((prev) =>
       prev.map((wo) => {
         if (wo.id !== woId) return wo;
-        return {
+        return stampEntityUpdate({
           ...wo,
           workshopConformitySignature:
             workshopConformitySignature !== undefined
@@ -2548,7 +2768,7 @@ export function App() {
           photos: newPhotoUrl
             ? [...(wo.photos || []), newPhotoUrl]
             : wo.photos,
-        };
+        });
       })
     );
   };
@@ -2768,11 +2988,11 @@ export function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ambu-lzflota_copia_seguridad_${
-      new Date().toISOString().split('T')[0]
-    }.json`;
+    a.download = `ambu-lzflota_copia_seguridad_${getLocalDateString()}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleImportJsonBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2961,22 +3181,48 @@ export function App() {
     }
   };
 
-  const handleResetDemoData = () => {
-    localStorage.removeItem(`${STORAGE_KEY}_ambulances`);
-    localStorage.removeItem(`${STORAGE_KEY}_workshops`);
-    localStorage.removeItem(`${STORAGE_KEY}_preventive`);
-    localStorage.removeItem(`${STORAGE_KEY}_checklists`);
-    localStorage.removeItem(`${STORAGE_KEY}_workorders`);
-    localStorage.removeItem(`${STORAGE_KEY}_parts`);
-    localStorage.removeItem(`${STORAGE_KEY}_movements`);
-    setAmbulances([]);
-    setWorkshops([]);
-    setPreventiveSchedules([]);
-    setChecklists([]);
-    setWorkOrders([]);
-    setSpareParts([]);
-    setStockMovements([]);
-  };
+  const { pizarraBadgeCount, criticalUnitsCount } = useMemo(() => {
+    const todayStr = getLocalDateString();
+    let totalTodos = 0;
+    let criticalUnits = 0;
+    for (const amb of ambulances) {
+      const autoTodos = collectUnitTodos(
+        amb,
+        workOrders,
+        checklists,
+        preventiveSchedules,
+        todayStr
+      );
+      const manualCount = (amb.boardTasks || []).filter((t) => !t.done).length;
+      totalTodos += autoTodos.length + manualCount;
+      if (autoTodos.some((t) => t.urgency === 'critical')) {
+        criticalUnits += 1;
+      }
+    }
+    return { pizarraBadgeCount: totalTodos, criticalUnitsCount: criticalUnits };
+  }, [ambulances, workOrders, checklists, preventiveSchedules]);
+
+  const totalAlertsCount = useMemo(
+    () =>
+      buildUnifiedAlerts({
+        ambulances,
+        preventiveSchedules,
+        spareParts,
+        workOrders,
+        workshops,
+      }).length,
+    [ambulances, preventiveSchedules, spareParts, workOrders, workshops]
+  );
+
+  const openOrdersCount = useMemo(
+    () => workOrders.filter((w) => w.status !== 'Cerrada').length,
+    [workOrders]
+  );
+
+  const lowStockCount = useMemo(
+    () => spareParts.filter((p) => p.stockQuantity <= p.minStockAlert).length,
+    [spareParts]
+  );
 
   const allNavItems: {
     id: ActiveTab;
@@ -2991,17 +3237,7 @@ export function App() {
       label: 'Pizarra (Por hacer)',
       shortLabel: 'Pizarra',
       icon: <LayoutGrid className="w-4 h-4" />,
-      badge: ambulances.reduce((sum, amb) => {
-        const autoCount = collectUnitTodos(
-          amb,
-          workOrders,
-          checklists,
-          preventiveSchedules,
-          getLocalDateString()
-        ).length;
-        const manualCount = (amb.boardTasks || []).filter((t) => !t.done).length;
-        return sum + autoCount + manualCount;
-      }, 0),
+      badge: pizarraBadgeCount,
     },
     {
       id: 'fleet',
@@ -3015,7 +3251,7 @@ export function App() {
       label: 'Órdenes y Talleres',
       shortLabel: 'Órdenes',
       icon: <Wrench className="w-4 h-4" />,
-      badge: workOrders.filter((w) => w.status !== 'Cerrada').length,
+      badge: openOrdersCount,
       encargadoOnly: true,
     },
     {
@@ -3023,7 +3259,7 @@ export function App() {
       label: 'Stock de Repuestos',
       shortLabel: 'Stock',
       icon: <Package className="w-4 h-4" />,
-      badge: spareParts.filter((p) => p.stockQuantity <= p.minStockAlert).length,
+      badge: lowStockCount,
     },
     {
       id: 'dashboard',
@@ -3047,16 +3283,20 @@ export function App() {
       return;
     }
 
+    const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
     let valid = false;
+    let signedInFirebaseEmail = false;
     if (useFirebaseEmailLogin && firebaseEmail.trim()) {
       const res = await signInFirebaseWithEmail(
         firebaseEmail,
         passwordInput,
-        cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
-        cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+        pid,
+        key
       );
       if (res.ok) {
         valid = true;
+        signedInFirebaseEmail = true;
       } else {
         const nextFails = authFailedAttempts + 1;
         setAuthFailedAttempts(nextFails);
@@ -3069,18 +3309,15 @@ export function App() {
       }
     } else {
       valid = await verifyLocalAccessPassword(passwordInput);
-      if (valid) {
-        await ensureFirebaseAuthSession(
-          cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
-          cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
-        );
-      }
     }
 
     if (valid) {
       if (currentRole === 'Encargado') {
         const pinOk = await verifyManagerPin(loginPinInput);
         if (!pinOk) {
+          if (signedInFirebaseEmail) {
+            await signOutFirebase(pid, key);
+          }
           const nextFails = authFailedAttempts + 1;
           setAuthFailedAttempts(nextFails);
           if (nextFails >= 5) {
@@ -3093,6 +3330,7 @@ export function App() {
           return;
         }
       }
+      const modeValue = signedInFirebaseEmail ? 'firebase' : 'local';
       setAuthFailedAttempts(0);
       setAuthLockUntil(0);
       setIsAuthenticated(true);
@@ -3101,8 +3339,10 @@ export function App() {
       setLoginPinInput('');
       try {
         sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
+        sessionStorage.setItem(AUTH_MODE_KEY, modeValue);
         if (rememberDevice) {
           localStorage.setItem(AUTH_SESSION_KEY, 'true');
+          localStorage.setItem(AUTH_MODE_KEY, modeValue);
         }
       } catch {
         // Ignorar errores de storage
@@ -3130,6 +3370,8 @@ export function App() {
     try {
       sessionStorage.removeItem(AUTH_SESSION_KEY);
       localStorage.removeItem(AUTH_SESSION_KEY);
+      sessionStorage.removeItem(AUTH_MODE_KEY);
+      localStorage.removeItem(AUTH_MODE_KEY);
     } catch {
       // Ignorar errores de storage
     }
@@ -3503,31 +3745,20 @@ export function App() {
               <Search className="w-3.5 h-3.5 text-blue-400" />
               <span className="hidden md:inline">Buscar</span>
             </button>
-            {(() => {
-              const totalAlerts = buildUnifiedAlerts({
-                ambulances,
-                preventiveSchedules,
-                spareParts,
-                workOrders,
-                workshops,
-              }).length;
-              return (
-                <button
-                  type="button"
-                  onClick={() => setShowAlertCenter(true)}
-                  title="Centro único de alertas"
-                  className="relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700 transition"
-                >
-                  <Bell className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-400" />
-                  <span className="hidden xl:inline">Alertas</span>
-                  {totalAlerts > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
-                      {totalAlerts}
-                    </span>
-                  )}
-                </button>
-              );
-            })()}
+            <button
+              type="button"
+              onClick={() => setShowAlertCenter(true)}
+              title="Centro único de alertas"
+              className="relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700 transition"
+            >
+              <Bell className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-400" />
+              <span className="hidden xl:inline">Alertas</span>
+              {totalAlertsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
+                  {totalAlertsCount}
+                </span>
+              )}
+            </button>
             {/* Selector de Rol */}
             <div className="hidden sm:flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-xl px-2.5 h-9 text-xs">
               <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
@@ -4127,126 +4358,130 @@ export function App() {
       </main>
 
       {showBackupModal && (
-        <BackupAndSyncModal
-          currentRole={currentRole}
-          storageStats={storageStats}
-          cloudConfig={cloudConfig}
-          firebaseStatusMsg={firebaseStatusMsg}
-          isSyncingFirebase={isSyncingFirebase}
-          driveWebhookUrl={driveWebhookUrl}
-          onDriveWebhookUrlChange={setDriveWebhookUrl}
-          driveSecretToken={driveSecretToken}
-          onDriveSecretTokenChange={setDriveSecretToken}
-          ambulances={ambulances}
-          workshops={workshops}
-          preventiveSchedules={preventiveSchedules}
-          checklists={checklists}
-          workOrders={workOrders}
-          spareParts={spareParts}
-          stockMovements={stockMovements}
-          onDownloadJsonBackup={handleDownloadJsonBackup}
-          onImportJsonBackup={handleImportJsonBackup}
-          onRestoreAutoBackup={handleRestoreAutoBackup}
-          onPushToFirebase={handlePushToFirebase}
-          onPullFromFirebase={handlePullFromFirebase}
-          onResetAllData={async () => {
-            const confirmed = window.confirm(
-              '¿Seguro que quieres DEJAR TODO A CERO? Se borrarán todas las ambulancias, órdenes, preventivos, partes, repuestos y talleres tanto en este dispositivo como en Firebase.'
-            );
-            if (!confirmed) return;
-            ambulancesRef.current = [];
-            checklistsRef.current = [];
-            setAmbulances([]);
-            setWorkshops([]);
-            setPreventiveSchedules([]);
-            setChecklists([]);
-            setWorkOrders([]);
-            setSpareParts([]);
-            setStockMovements([]);
-            setClosedReports([]);
-            setAuditLogs([]);
-            safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
-            if (cloudConfig.enabled && isOnline) {
-              const pid =
-                cloudConfig.firebaseProjectId ||
-                DEFAULT_FIREBASE_CONFIG.projectId;
-              const key =
-                cloudConfig.firebaseApiKey ||
-                DEFAULT_FIREBASE_CONFIG.apiKey;
-              await pushFleetStateToFirebase(
-                {
-                  updatedAt: new Date().toISOString(),
-                  updatedByRole: currentRole,
-                  ambulances: [],
-                  workshops: [],
-                  preventiveSchedules: [],
-                  checklists: [],
-                  workOrders: [],
-                  spareParts: [],
-                  stockMovements: [],
-                  auditLogs: [],
-                },
-                pid,
-                key
-              );
-              await publishPublicPlates([], pid, key);
+        <Suspense fallback={null}>
+          <BackupAndSyncModal
+            currentRole={currentRole}
+            storageStats={storageStats}
+            cloudConfig={cloudConfig}
+            firebaseStatusMsg={firebaseStatusMsg}
+            isSyncingFirebase={isSyncingFirebase}
+            driveWebhookUrl={driveWebhookUrl}
+            onDriveWebhookUrlChange={setDriveWebhookUrl}
+            driveSecretToken={driveSecretToken}
+            onDriveSecretTokenChange={setDriveSecretToken}
+            ambulances={ambulances}
+            workshops={workshops}
+            preventiveSchedules={preventiveSchedules}
+            checklists={checklists}
+            workOrders={workOrders}
+            spareParts={spareParts}
+            stockMovements={stockMovements}
+            onDownloadJsonBackup={handleDownloadJsonBackup}
+            onImportJsonBackup={handleImportJsonBackup}
+            onRestoreAutoBackup={handleRestoreAutoBackup}
+            onPushToFirebase={handlePushToFirebase}
+            onPullFromFirebase={handlePullFromFirebase}
+            onSaveSharedDriveConfig={(webhookUrl, secretToken) =>
+              saveSharedDriveConfigToFirebase(
+                { webhookUrl, secretToken },
+                currentRole,
+                cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
+                cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+              )
             }
-            dirtyKeysRef.current.clear();
-            savePendingSyncKeys([]);
-            setPendingSyncKeys([]);
-            setFirebaseStatusMsg('🧹 Todo dejado a cero (local y nube).');
-            setShowBackupModal(false);
-          }}
-          onClose={() => setShowBackupModal(false)}
-        />
+            onResetAllData={async () => {
+              const confirmed = window.confirm(
+                '¿Seguro que quieres DEJAR TODO A CERO? Se borrarán todas las ambulancias, órdenes, preventivos, partes, repuestos y talleres tanto en este dispositivo como en Firebase.'
+              );
+              if (!confirmed) return;
+              ambulancesRef.current = [];
+              checklistsRef.current = [];
+              setAmbulances([]);
+              setWorkshops([]);
+              setPreventiveSchedules([]);
+              setChecklists([]);
+              setWorkOrders([]);
+              setSpareParts([]);
+              setStockMovements([]);
+              setClosedReports([]);
+              setAuditLogs([]);
+              safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
+              if (cloudConfig.enabled && isOnline) {
+                const pid =
+                  cloudConfig.firebaseProjectId ||
+                  DEFAULT_FIREBASE_CONFIG.projectId;
+                const key =
+                  cloudConfig.firebaseApiKey ||
+                  DEFAULT_FIREBASE_CONFIG.apiKey;
+                await pushFleetStateToFirebase(
+                  {
+                    updatedAt: new Date().toISOString(),
+                    updatedByRole: currentRole,
+                    ambulances: [],
+                    workshops: [],
+                    preventiveSchedules: [],
+                    checklists: [],
+                    workOrders: [],
+                    spareParts: [],
+                    stockMovements: [],
+                    auditLogs: [],
+                  },
+                  pid,
+                  key
+                );
+                await publishPublicPlates([], pid, key);
+              }
+              dirtyKeysRef.current.clear();
+              savePendingSyncKeys([]);
+              setPendingSyncKeys([]);
+              setFirebaseStatusMsg('🧹 Todo dejado a cero (local y nube).');
+              setShowBackupModal(false);
+            }}
+            onClose={() => setShowBackupModal(false)}
+          />
+        </Suspense>
       )}
 
       {showPinModal && (
-        <ManagerPinModal
-          onSuccess={() => {
-            setCurrentRole('Encargado');
-            setShowPinModal(false);
-          }}
-          onClose={() => setShowPinModal(false)}
-        />
+        <Suspense fallback={null}>
+          <ManagerPinModal
+            onSuccess={() => {
+              setCurrentRole('Encargado');
+              setShowPinModal(false);
+            }}
+            onClose={() => setShowPinModal(false)}
+          />
+        </Suspense>
       )}
 
       {showSyncDiagnostics && (
-        <SyncDiagnosticsModal
-          isOnline={isOnline}
-          realtimeLive={realtimeLive}
-          pendingKeys={pendingSyncKeys}
-          lastSyncedAt={cloudConfig.lastSyncedAt}
-          firebaseProjectId={
-            cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId
-          }
-          firebaseApiKey={
-            cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
-          }
-          statusMessage={firebaseStatusMsg}
-          storageStats={storageStats}
-          isSyncing={isSyncingFirebase}
-          onRetrySyncNow={handlePushToFirebase}
-          onOpenBackupModal={() => setShowBackupModal(true)}
-          onClose={() => setShowSyncDiagnostics(false)}
-        />
+        <Suspense fallback={null}>
+          <SyncDiagnosticsModal
+            isOnline={isOnline}
+            realtimeLive={realtimeLive}
+            pendingKeys={pendingSyncKeys}
+            lastSyncedAt={cloudConfig.lastSyncedAt}
+            firebaseProjectId={
+              cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId
+            }
+            firebaseApiKey={
+              cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+            }
+            statusMessage={firebaseStatusMsg}
+            storageStats={storageStats}
+            isSyncing={isSyncingFirebase}
+            onRetrySyncNow={handlePushToFirebase}
+            onOpenBackupModal={() => setShowBackupModal(true)}
+            onClose={() => setShowSyncDiagnostics(false)}
+          />
+        </Suspense>
       )}
 
       <MobileBottomNav
         activeTab={activeTab}
         currentRole={currentRole}
-        criticalCount={
-          ambulances.filter((amb) =>
-            collectUnitTodos(
-              amb,
-              workOrders,
-              checklists,
-              preventiveSchedules,
-              getLocalDateString()
-            ).some((t) => t.urgency === 'critical')
-          ).length
-        }
-        openOrdersCount={workOrders.filter((w) => w.status !== 'Cerrada').length}
+        criticalCount={criticalUnitsCount}
+        openOrdersCount={openOrdersCount}
         onSelectTab={(tab) => {
           if (tab === 'workorders') setOrdersSubTab('orders');
           if (tab === 'fleet') setFleetSubTab('vehicles');
@@ -4306,26 +4541,28 @@ export function App() {
       )}
 
       {showGlobalSearch && (
-        <GlobalSearchModal
-          ambulances={ambulances}
-          workOrders={workOrders}
-          workshops={workshops}
-          spareParts={spareParts}
-          checklists={checklists}
-          onNavigate={(tab, ambId) => {
-            if (ambId) setQrSelectedAmbId(ambId);
-            if (
-              currentRole === 'Operador' &&
-              (tab === 'workorders' || tab === 'workshops')
-            ) {
-              setActiveTab('fleet');
-            } else {
-              setActiveTab(tab);
-            }
-            setShowGlobalSearch(false);
-          }}
-          onClose={() => setShowGlobalSearch(false)}
-        />
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            ambulances={ambulances}
+            workOrders={workOrders}
+            workshops={workshops}
+            spareParts={spareParts}
+            checklists={checklists}
+            onNavigate={(tab, ambId) => {
+              if (ambId) setQrSelectedAmbId(ambId);
+              if (
+                currentRole === 'Operador' &&
+                (tab === 'workorders' || tab === 'workshops')
+              ) {
+                setActiveTab('fleet');
+              } else {
+                setActiveTab(tab);
+              }
+              setShowGlobalSearch(false);
+            }}
+            onClose={() => setShowGlobalSearch(false)}
+          />
+        </Suspense>
       )}
 
       {showAlertCenter && (
@@ -4352,17 +4589,21 @@ export function App() {
       )}
 
       {showAuditLog && (
-        <AuditLogModal
-          logs={auditLogs}
-          onClose={() => setShowAuditLog(false)}
-        />
+        <Suspense fallback={null}>
+          <AuditLogModal
+            logs={auditLogs}
+            onClose={() => setShowAuditLog(false)}
+          />
+        </Suspense>
       )}
 
       {showHelpModal && (
-        <HelpAndOnboardingModal
-          currentRole={currentRole}
-          onClose={() => setShowHelpModal(false)}
-        />
+        <Suspense fallback={null}>
+          <HelpAndOnboardingModal
+            currentRole={currentRole}
+            onClose={() => setShowHelpModal(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

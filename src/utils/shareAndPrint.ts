@@ -1,4 +1,3 @@
-import QRCode from 'qrcode';
 import {
   Ambulance,
   ExternalWorkshop,
@@ -7,8 +6,9 @@ import {
   WorkOrder,
 } from '../types';
 import { getLocalDateString } from './dateUtils';
+import { resolveDriveMediaSrc } from './driveMedia';
 
-const escapeHtml = (unsafe?: string | number): string => {
+export const escapeHtml = (unsafe?: string | number): string => {
   if (unsafe === undefined || unsafe === null) return '';
   return String(unsafe)
     .replace(/&/g, '&amp;')
@@ -16,6 +16,23 @@ const escapeHtml = (unsafe?: string | number): string => {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+};
+
+/**
+ * Valida URLs de imágenes permitidas en informes imprimibles:
+ * - data:image raster seguro (png, jpeg, jpg, webp, gif) — bloquea svg+xml
+ * - https:// (ej. fotos/firmas externalizadas en Storage o nube)
+ */
+export const isSafePrintImageSrc = (src?: string): src is string => {
+  if (!src || typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^https:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
 };
 
 const getReportLogoHtml = (): string => {
@@ -31,12 +48,13 @@ const getReportLogoHtml = (): string => {
 const getUnitQrHtml = async (amb?: Ambulance): Promise<string> => {
   if (!amb?.plate || typeof window === 'undefined') return '';
   try {
+    const QRCode = (await import('qrcode')).default;
     const unitUrl = `${window.location.origin}${window.location.pathname}?unidad=${encodeURIComponent(
       amb.plate
     )}`;
     const qrDataUrl = await QRCode.toDataURL(unitUrl, { width: 120, margin: 1 });
     return `<div style="text-align:center;margin-left:12px;">
-      <img src="${qrDataUrl}" alt="QR ${escapeHtml(amb.plate)}" style="width:62px;height:62px;border:1px solid #cbd5e1;border-radius:6px;padding:2px;background:#fff;" />
+      <img src="${escapeHtml(qrDataUrl)}" alt="QR ${escapeHtml(amb.plate)}" style="width:62px;height:62px;border:1px solid #cbd5e1;border-radius:6px;padding:2px;background:#fff;" />
       <div style="font-size:9px;color:#64748b;margin-top:2px;">Ficha ${escapeHtml(amb.code)}</div>
     </div>`;
   } catch {
@@ -176,9 +194,12 @@ export const printChecklistReport = async (
           .join('')
       : '<li>Dotación de piezas a bordo del vehículo completa.</li>';
 
-  const safePhotos = (chk.photos || []).filter((p) =>
-    p.startsWith('data:image/')
+  const resolvedPhotos = await Promise.all(
+    (chk.photos || []).map((p) => resolveDriveMediaSrc(p))
   );
+  const safePhotos = resolvedPhotos
+    .filter((p): p is string => Boolean(p))
+    .filter(isSafePrintImageSrc);
   const photosHtml =
     safePhotos.length > 0
       ? `<div style="margin-top:16px;">
@@ -187,25 +208,27 @@ export const printChecklistReport = async (
             ${safePhotos
               .map(
                 (p) =>
-                  `<img src="${p}" style="width:200px;height:140px;object-fit:cover;border:1px solid #94a3b8;border-radius:6px;" />`
+                  `<img src="${escapeHtml(p)}" style="width:200px;height:140px;object-fit:cover;border:1px solid #94a3b8;border-radius:6px;" />`
               )
               .join('')}
           </div>
         </div>`
       : '';
 
-  const signatureHtml =
-    chk.inspectorSignature && chk.inspectorSignature.startsWith('data:image/')
-      ? `<div style="margin-top:20px;border-top:1px solid #cbd5e1;padding-top:12px;display:flex;justify-content:space-between;align-items:center;">
+  const resolvedSig = chk.inspectorSignature
+    ? await resolveDriveMediaSrc(chk.inspectorSignature)
+    : null;
+  const signatureHtml = isSafePrintImageSrc(resolvedSig || undefined)
+    ? `<div style="margin-top:20px;border-top:1px solid #cbd5e1;padding-top:12px;display:flex;justify-content:space-between;align-items:center;">
         <div>
           <p style="font-size:12px;font-weight:bold;margin:0;">Firmado por Responsable de Flota:</p>
           <p style="font-size:11px;color:#475569;margin:2px 0;">${escapeHtml(
             chk.inspectorName
           )}</p>
         </div>
-        <img src="${chk.inspectorSignature}" style="height:82px;border:1px solid #cbd5e1;padding:4px;border-radius:6px;" />
+        <img src="${escapeHtml(resolvedSig!)}" style="height:82px;border:1px solid #cbd5e1;padding:4px;border-radius:6px;object-fit:contain;" />
       </div>`
-      : '';
+    : '';
 
   win.document.write(`
     <!doctype html>
@@ -231,9 +254,12 @@ export const printChecklistReport = async (
           <h1 style="font-size:18px;margin:0;">AMBU-LZFLOTA — PARTE DE INSPECCIÓN A TALLER</h1>
           <p style="font-size:12px;color:#475569;margin:4px 0 0;">Checklist del Responsable de Flota y Auditoría de Stock del Vehículo</p>
         </div>
-        <div style="text-align:right;font-size:12px;">
-          <strong>Fecha:</strong> ${escapeHtml(chk.date)}<br/>
-          <strong>Urgencia:</strong> ${escapeHtml(chk.overallUrgency)}
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+          <div style="text-align:right;font-size:12px;">
+            <strong>Fecha:</strong> ${escapeHtml(chk.date)}<br/>
+            <strong>Urgencia:</strong> ${escapeHtml(chk.overallUrgency)}
+          </div>
+          ${qrHtml}
         </div>
       </div>
 
@@ -306,9 +332,12 @@ export const printWorkOrderReport = async (
           .join('')
       : `<tr><td colspan="3" style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-size:12px;">Sin repuestos propios suministrados</td></tr>`;
 
-  const safePhotos = (wo.photos || []).filter((p) =>
-    p.startsWith('data:image/')
+  const resolvedWoPhotos = await Promise.all(
+    (wo.photos || []).map((p) => resolveDriveMediaSrc(p))
   );
+  const safePhotos = resolvedWoPhotos
+    .filter((p): p is string => Boolean(p))
+    .filter(isSafePrintImageSrc);
   const photosHtml =
     safePhotos.length > 0
       ? `<div style="margin-top:16px;">
@@ -317,22 +346,25 @@ export const printWorkOrderReport = async (
             ${safePhotos
               .map(
                 (p) =>
-                  `<img src="${p}" style="width:200px;height:140px;object-fit:cover;border:1px solid #94a3b8;border-radius:6px;" />`
+                  `<img src="${escapeHtml(p)}" style="width:200px;height:140px;object-fit:cover;border:1px solid #94a3b8;border-radius:6px;" />`
               )
               .join('')}
           </div>
         </div>`
       : '';
 
-  const safeInspectorSig =
-    wo.inspectorSignature && wo.inspectorSignature.startsWith('data:image/')
-      ? wo.inspectorSignature
-      : '';
-  const safeConformitySig =
-    wo.workshopConformitySignature &&
-    wo.workshopConformitySignature.startsWith('data:image/')
-      ? wo.workshopConformitySignature
-      : '';
+  const resolvedInspectorSig = wo.inspectorSignature
+    ? await resolveDriveMediaSrc(wo.inspectorSignature)
+    : null;
+  const resolvedConformitySig = wo.workshopConformitySignature
+    ? await resolveDriveMediaSrc(wo.workshopConformitySignature)
+    : null;
+  const safeInspectorSig = isSafePrintImageSrc(resolvedInspectorSig || undefined)
+    ? resolvedInspectorSig!
+    : '';
+  const safeConformitySig = isSafePrintImageSrc(resolvedConformitySig || undefined)
+    ? resolvedConformitySig!
+    : '';
 
   win.document.write(`
     <!doctype html>
@@ -432,7 +464,7 @@ export const printWorkOrderReport = async (
           )}):</p>
           ${
             safeInspectorSig
-              ? `<img src="${safeInspectorSig}" style="height:60px;object-contain;" />`
+              ? `<img src="${escapeHtml(safeInspectorSig)}" style="height:60px;object-fit:contain;" />`
               : `<div style="height:60px;border-bottom:1px dashed #94a3b8;"></div>`
           }
         </div>
@@ -442,7 +474,7 @@ export const printWorkOrderReport = async (
           )}):</p>
           ${
             safeConformitySig
-              ? `<img src="${safeConformitySig}" style="height:60px;object-contain;" />`
+              ? `<img src="${escapeHtml(safeConformitySig)}" style="height:60px;object-fit:contain;" />`
               : `<div style="height:60px;border-bottom:1px dashed #94a3b8;"></div>`
           }
         </div>
@@ -462,10 +494,12 @@ export const printPartsDeliveryNote = async (
   if (!win) return;
   const qrHtml = await getUnitQrHtml(amb);
 
-  const safeSig =
-    wo.partsDeliverySignature && wo.partsDeliverySignature.startsWith('data:image/')
-      ? wo.partsDeliverySignature
-      : '';
+  const resolvedPartsSig = wo.partsDeliverySignature
+    ? await resolveDriveMediaSrc(wo.partsDeliverySignature)
+    : null;
+  const safeSig = isSafePrintImageSrc(resolvedPartsSig || undefined)
+    ? resolvedPartsSig!
+    : '';
 
   const rowsHtml =
     wo.partsUsed.length > 0
@@ -568,7 +602,7 @@ export const printPartsDeliveryNote = async (
           )}</p>
           ${
             safeSig
-              ? `<img src="${safeSig}" style="height:55px;object-fit:contain;" />`
+              ? `<img src="${escapeHtml(safeSig)}" style="height:55px;object-fit:contain;" />`
               : `<div style="height:55px;border-bottom:1px dashed #94a3b8;"></div>`
           }
         </div>
@@ -579,9 +613,10 @@ export const printPartsDeliveryNote = async (
   win.document.close();
 };
 
-const csvCell = (val: string | number | undefined): string => {
-  const s = String(val ?? '').replace(/"/g, '""');
-  return `"${s}"`;
+export const csvCell = (val: string | number | undefined): string => {
+  const raw = String(val ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
 };
 
 export const exportFleetAndStockToCSV = (
@@ -631,8 +666,10 @@ export const exportFleetAndStockToCSV = (
   const a = document.createElement('a');
   a.href = url;
   a.download = `ambu-lzflota_flota_y_stock_${getLocalDateString()}.csv`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
 export interface BreakdownReportRow {

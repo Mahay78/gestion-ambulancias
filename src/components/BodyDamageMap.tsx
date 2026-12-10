@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { BodyDamageMark, BodyDamageType, BodyView } from '../types';
+import { getLocalDateString } from '../utils/dateUtils';
 import { ShieldAlert, Plus, CheckCircle2, Trash2, Car } from 'lucide-react';
 
 interface BodyDamageMapProps {
@@ -59,7 +60,7 @@ export const BodyDamageMap: React.FC<BodyDamageMapProps> = ({
       type: damageType,
       moment,
       note: note.trim() || `${damageType} en ${VIEWS.find((v) => v.id === activeView)?.label}`,
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateString(),
       repaired: false,
     };
 
