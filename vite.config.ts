@@ -15,7 +15,6 @@ export default defineConfig({
             'firebase/firestore',
             'firebase/storage',
           ],
-          'qr-vendor': ['html5-qrcode', 'qrcode'],
         },
       },
     },

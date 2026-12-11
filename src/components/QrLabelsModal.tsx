@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Ambulance } from '../types';
+import { escapeHtml } from '../utils/shareAndPrint';
 import { QrCode, Printer, X, CheckSquare, Square } from 'lucide-react';
 
 interface QrLabelsModalProps {
@@ -64,11 +65,11 @@ export const QrLabelsModal: React.FC<QrLabelsModalProps> = ({
         (amb) => `
       <div class="label-card">
         <div class="label-header">
-          <span class="code">${amb.code}</span>
-          <span class="plate">${amb.plate}</span>
+          <span class="code">${escapeHtml(amb.code)}</span>
+          <span class="plate">${escapeHtml(amb.plate)}</span>
         </div>
-        <img class="qr" src="${qrMap[amb.id] || ''}" alt="QR ${amb.code}" />
-        <div class="model">${amb.brand} ${amb.model}</div>
+        <img class="qr" src="${escapeHtml(qrMap[amb.id] || '')}" alt="QR ${escapeHtml(amb.code)}" />
+        <div class="model">${escapeHtml(amb.brand)} ${escapeHtml(amb.model)}</div>
         <div class="hint">Escanear para ficha, dotación o parte</div>
       </div>`
       )

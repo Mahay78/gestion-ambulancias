@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { SignaturePad } from './SignaturePad';
 import { VoiceDictationButton } from './VoiceDictationButton';
+import { DriveImage } from './DriveImage';
 import { compressImageFile } from '../utils/imageCompression';
 import {
   shareWorkOrderViaWhatsApp,
@@ -18,6 +19,7 @@ import {
   printPartsDeliveryNote,
 } from '../utils/shareAndPrint';
 import { detectActiveWarranties } from '../utils/warrantyDetector';
+import { getLocalDateString } from '../utils/dateUtils';
 import { suggestLocalBreakdownTriage } from '../utils/aiAssistant';
 import {
   WorkshopMessageMode,
@@ -88,7 +90,7 @@ export const calculateDowntimeDays = (
     exitDate ||
     (status === 'Cerrada' || status === 'Reparada'
       ? entryDate
-      : new Date().toISOString().split('T')[0]);
+      : getLocalDateString());
   const end = new Date(`${endStr}T00:00:00`);
   if (isNaN(end.getTime())) return 0;
   const diff = Math.ceil((end.getTime() - start.getTime()) / (1000 * 3600 * 24));
@@ -171,7 +173,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   );
   const [partQtyToAdd, setPartQtyToAdd] = useState<number>(1);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateString();
 
   // Formulario nueva Orden de Reparación Externa
   const [newWo, setNewWo] = useState({
@@ -772,7 +774,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       {selectedWo.photos && selectedWo.photos.length > 0 ? (
                         <div className="flex flex-wrap gap-3">
                           {selectedWo.photos.map((ph, idx) => (
-                            <img
+                            <DriveImage
                               key={idx}
                               src={ph}
                               alt={`Foto Orden ${idx + 1}`}
@@ -908,7 +910,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                               {selectedWo.reportedBy}
                             </span>
                           </div>
-                          <img
+                          <DriveImage
                             src={selectedWo.inspectorSignature}
                             alt="Firma Encargado"
                             className="h-14 bg-white px-3 py-1 rounded border border-slate-200 object-contain"
@@ -928,7 +930,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                             </span>
                           </div>
                           <div className="flex items-center gap-2">
-                            <img
+                            <DriveImage
                               src={selectedWo.workshopConformitySignature}
                               alt="Firma Conformidad"
                               className="h-14 bg-white px-3 py-1 rounded border border-emerald-200 object-contain"
@@ -1000,7 +1002,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
           className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 z-50"
         >
           <div className="max-w-2xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl">
-            <img
+            <DriveImage
               src={previewPhoto}
               alt="Foto Orden de Reparación"
               className="w-full max-h-[75vh] object-contain bg-slate-900"
@@ -1406,7 +1408,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                 onChange={(sig: string) => {
                   onUpdateWorkOrderDetails(selectedWo.id, {
                     partsDeliverySignature: sig,
-                    partsDeliveryDate: sig ? new Date().toISOString().split('T')[0] : '',
+                    partsDeliveryDate: sig ? getLocalDateString() : '',
                     partsReceivedBy: partsReceivedByInput.trim() || 'Receptor Taller',
                   });
                 }}

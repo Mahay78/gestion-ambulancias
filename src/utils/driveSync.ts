@@ -146,6 +146,76 @@ export const uploadToGoogleDrive = async (params: {
   }
 };
 
+export interface DriveFetchFileResult {
+  ok: boolean;
+  dataUrl?: string;
+  mimeType?: string;
+  fileName?: string;
+  fileUrl?: string;
+  error?: string;
+}
+
+/**
+ * Descarga un archivo privado desde Google Drive (acción get_file en Apps Script)
+ * protegido con el AMBUFLEET_SECRET_TOKEN.
+ */
+export const fetchFileDataUrlFromGoogleDrive = async (
+  fileId: string
+): Promise<DriveFetchFileResult> => {
+  const webhookUrl = getDriveWebhookUrl();
+  const token = getDriveSecretToken();
+  if (!webhookUrl || !token) {
+    return {
+      ok: false,
+      error: 'Configura la URL y el Token Secreto de Google Drive en Backup y Nube.',
+    };
+  }
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        token,
+        action: 'get_file',
+        fileId: fileId.trim(),
+      }),
+    });
+    if (!res.ok) {
+      return { ok: false, error: `HTTP ${res.status} al leer archivo de Google Drive.` };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      dataUrl?: string;
+      mimeType?: string;
+      fileName?: string;
+      fileUrl?: string;
+      error?: string;
+    };
+    if (data.ok && typeof data.dataUrl === 'string' && data.dataUrl.startsWith('data:')) {
+      return {
+        ok: true,
+        dataUrl: data.dataUrl,
+        mimeType: data.mimeType,
+        fileName: data.fileName,
+        fileUrl: data.fileUrl,
+      };
+    }
+    return {
+      ok: false,
+      fileUrl: data.fileUrl,
+      error: data.error || 'No se pudo descargar el archivo desde Google Drive.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Error de red al descargar archivo de Google Drive.',
+    };
+  }
+};
+
 export const backupFleetJsonToGoogleDrive = async (
   payload: Record<string, unknown>,
   dateStr: string

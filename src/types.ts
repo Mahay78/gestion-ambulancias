@@ -28,6 +28,7 @@ export interface VehicleDocument {
   fileName?: string;
   fileDataUrl?: string;
   fileUrl?: string;
+  driveFileId?: string;
   hasStoredFile?: boolean;
   notes?: string;
   history?: VehicleDocumentHistoryEntry[];

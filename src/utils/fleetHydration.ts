@@ -55,6 +55,7 @@ export const mergePreservingLocalDocFiles = (
             ...rd,
             fileDataUrl: ld.fileDataUrl,
             fileUrl: rd.fileUrl || ld.fileUrl,
+            driveFileId: rd.driveFileId || ld.driveFileId,
           };
         }
         return rd;
@@ -66,7 +67,7 @@ export const mergePreservingLocalDocFiles = (
 export const hydrateWorkOrders = (saved: WorkOrder[]): WorkOrder[] =>
   saved.map((wo) => ({
     ...wo,
-    code: wo.code.replace(/^OT-/, 'OR-'),
+    code: String(wo.code || '').replace(/^OT-/, 'OR-'),
     workshopId: wo.workshopId || 'ws-1',
     status: normalizeWorkOrderStatus(wo.status),
     entryDate: wo.entryDate || wo.createdAt,

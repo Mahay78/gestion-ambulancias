@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ambu-lzflota-pwa-v39';
+const CACHE_NAME = 'ambu-lzflota-pwa-v40';
 const APP_SHELL = [
   './',
   './index.html',
@@ -40,13 +40,15 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Navegación HTML: Network first con fallback a index.html en caché
+  // Navegación HTML: Network first con fallback a index.html en caché (solo cachea HTTP 200 OK)
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          if (response && response.ok && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
           return response;
         })
         .catch(() =>

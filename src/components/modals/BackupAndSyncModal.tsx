@@ -60,6 +60,10 @@ interface BackupAndSyncModalProps {
   onRestoreAutoBackup: () => void;
   onPushToFirebase: () => void;
   onPullFromFirebase: () => void;
+  onSaveSharedDriveConfig?: (
+    webhookUrl: string,
+    secretToken: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onResetAllData: () => Promise<void>;
   onClose: () => void;
 }
@@ -86,6 +90,7 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   onRestoreAutoBackup,
   onPushToFirebase,
   onPullFromFirebase,
+  onSaveSharedDriveConfig,
   onResetAllData,
   onClose,
 }) => {
@@ -93,6 +98,7 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   const [pinSavedMsg, setPinSavedMsg] = useState('');
   const [driveStatusMsg, setDriveStatusMsg] = useState('');
   const [isUploadingDrive, setIsUploadingDrive] = useState(false);
+  const [isSyncingDriveCfg, setIsSyncingDriveCfg] = useState(false);
 
   const autoSnap = loadAutoBackupSnapshot();
   const customPinSet = hasCustomManagerPin();
@@ -137,7 +143,7 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
             />
           </div>
           <p className="text-[11px] text-slate-500">
-            Las fotos adjuntas se comprimen automáticamente y se suben a Firebase Storage para mantener ligero el sincronizado.
+            Las fotos adjuntas se comprimen automáticamente, se almacenan en IndexedDB de alta capacidad y pueden respaldarse gratis en Google Drive.
           </p>
         </div>
 
@@ -321,12 +327,12 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
           </div>
         )}
 
-        {/* Copia y archivo en Google Drive */}
+        {/* Copia y archivo en Google Drive (Disco duro 15 GB gratis) */}
         <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold text-slate-900 flex items-center gap-1.5">
               <HardDrive className="w-4 h-4 text-emerald-600" />
-              Google Drive (Archivo y Respaldo Externo)
+              Google Drive — Disco Duro de Fotos y Backups (15 GB Gratis)
             </span>
             <button
               type="button"
@@ -338,20 +344,61 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
             </button>
           </div>
           <p className="text-[11px] text-slate-500">
-            Configura la URL del Web App de Apps Script y el Token Secreto (propiedad{' '}
-            <code className="font-mono">AMBUFLEET_SECRET_TOKEN</code> en Apps Script).
+            Con el Token Secreto activo (<code className="font-mono">AMBUFLEET_SECRET_TOKEN</code> en Apps Script), todas las fotos, firmas y documentos se guardan en Drive (referencia ligera <code className="font-mono">gdrive://</code> en Firestore) con caché instantánea en tu dispositivo.
           </p>
-          <input
-            type="password"
-            value={driveSecretToken}
-            onChange={(e) => {
-              onDriveSecretTokenChange(e.target.value);
-              saveDriveSecretToken(e.target.value);
-              setDriveStatusMsg('');
-            }}
-            placeholder="Token Secreto Drive/Email"
-            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px] font-mono"
-          />
+          <div className="flex items-center gap-2">
+            <span
+              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                driveWebhookUrl.trim() && driveSecretToken.trim()
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {driveWebhookUrl.trim() && driveSecretToken.trim()
+                ? '✅ Disco Duro Drive Activo (fotos fuera de Firestore)'
+                : '⚠️ Introduce el Token Secreto para activar el Disco Duro Drive'}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={driveSecretToken}
+              onChange={(e) => {
+                onDriveSecretTokenChange(e.target.value);
+                saveDriveSecretToken(e.target.value);
+                setDriveStatusMsg('');
+              }}
+              placeholder="Token Secreto Drive/Email"
+              className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px] font-mono"
+            />
+            {cloudConfig.enabled && onSaveSharedDriveConfig && (
+              <button
+                type="button"
+                disabled={isSyncingDriveCfg}
+                onClick={async () => {
+                  setIsSyncingDriveCfg(true);
+                  const res = await onSaveSharedDriveConfig(
+                    driveWebhookUrl,
+                    driveSecretToken
+                  );
+                  setIsSyncingDriveCfg(false);
+                  if (res.ok) {
+                    setDriveStatusMsg(
+                      '✅ Configuración de Drive sincronizada en Firebase para todo el equipo autenticado.'
+                    );
+                  } else {
+                    setDriveStatusMsg(
+                      `✅ Guardada en este dispositivo (Firebase: ${res.error || 'sin conexión'})`
+                    );
+                  }
+                }}
+                className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold shrink-0"
+                title="Compartir URL y Token de Drive con todos los dispositivos del equipo autenticado"
+              >
+                {isSyncingDriveCfg ? 'Sincronizando...' : 'Guardar en Equipo'}
+              </button>
+            )}
+          </div>
           <div className="flex gap-2">
             <input
               type="url"

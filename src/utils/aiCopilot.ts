@@ -895,3 +895,53 @@ Devuelve solo el texto listo para pegar en WhatsApp.`;
     return { text: localFallback, provider: 'local-free' };
   }
 };
+
+export interface PlateOcrResult {
+  ok: boolean;
+  plate?: string;
+  error?: string;
+}
+
+/**
+ * OCR real de matrícula mediante Gemini Vision (plan gratuito si hay API Key).
+ */
+export const readLicensePlateWithAi = async (
+  imageDataUrl: string
+): Promise<PlateOcrResult> => {
+  const apiKey = getSavedGeminiFreeKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      error:
+        'Sin API Key gratuita de Gemini configurada. Escribe los números de la matrícula en el buscador inferior.',
+    };
+  }
+  const imgPart = toInlineImagePart(imageDataUrl);
+  if (!imgPart) {
+    return { ok: false, error: 'Imagen no válida para lectura de matrícula.' };
+  }
+  try {
+    const prompt = `Lee la matrícula española o europea visible en esta fotografía de un vehículo/ambulancia.
+Responde ÚNICAMENTE con un objeto JSON válido:
+{"plate": "MATRICULA_EN_MAYUSCULAS sin espacios ni guiones, ej. 4821LMN, o cadena vacía si no es legible"}`;
+    const reply = await callGemini([{ text: prompt }, imgPart], apiKey);
+    const parsed = extractJsonObject(reply);
+    const rawPlate = typeof parsed?.plate === 'string' ? parsed.plate : '';
+    const clean = rawPlate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (clean.length < 4 || clean.length > 10) {
+      return {
+        ok: false,
+        error: 'No se pudo distinguir una matrícula clara en la imagen. Escribe sus dígitos abajo.',
+      };
+    }
+    return { ok: true, plate: clean };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `No se pudo leer la matrícula con IA (${err.message}). Escribe los dígitos abajo.`
+          : 'Error al consultar Gemini Vision.',
+    };
+  }
+};

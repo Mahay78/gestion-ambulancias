@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { compressImageFile } from '../utils/imageCompression';
 import { getLocalDateString } from '../utils/dateUtils';
-import { uploadDataUrlToUnitFolder } from '../utils/driveSync';
+import { getDriveSecretToken, uploadDataUrlToUnitFolder } from '../utils/driveSync';
 import {
   DEFAULT_FIREBASE_CONFIG,
   PublicPlateEntry,
   UnitBreakdownReport,
   fetchPublicPlates,
   fetchLastUnitReportByPlate,
+  isFirebaseStaffAuthenticated,
   submitUnitBreakdownReport,
 } from '../utils/firebaseSync';
 import { VoiceDictationButton } from './VoiceDictationButton';
@@ -57,6 +58,10 @@ export const UnitReportView: React.FC<UnitReportViewProps> = ({
   const [lastReport, setLastReport] = useState<UnitBreakdownReport | null>(null);
 
   useEffect(() => {
+    if (!isFirebaseStaffAuthenticated(projectId, apiKey)) {
+      setLastReport(null);
+      return;
+    }
     const key = selectedPlateEntry?.plate || plateInput;
     const normLen = normalizePlate(key).length;
     if (!key || (!selectedPlateEntry && normLen < 5)) {
@@ -201,7 +206,7 @@ export const UnitReportView: React.FC<UnitReportViewProps> = ({
     }
 
     if (res.ok) {
-      if (photos.length > 0) {
+      if (photos.length > 0 && getDriveSecretToken()) {
         const unitFolder = matchedEntry
           ? `${matchedEntry.code} (${matchedEntry.plate})`
           : cleanPlate;

@@ -32,6 +32,10 @@ import {
   uploadString,
 } from 'firebase/storage';
 import { submitUnitReportToDriveFallback } from './driveSync';
+import {
+  isDriveHardDriveConfigured,
+  uploadDataUrlToDriveHardDrive,
+} from './driveMedia';
 
 export const DEFAULT_FIREBASE_CONFIG = {
   projectId: 'gestion-ambulancias-flota',
@@ -200,7 +204,9 @@ const stripInlineVehicleDocs = (items: unknown[]): unknown[] =>
         const { fileDataUrl, ...rest } = docObj;
         return {
           ...rest,
-          hasStoredFile: Boolean(fileDataUrl || docObj.hasStoredFile),
+          hasStoredFile: Boolean(
+            fileDataUrl || docObj.driveFileId || docObj.hasStoredFile
+          ),
         };
       }),
     };
@@ -249,6 +255,18 @@ export const getFirebaseAuthDiagnostics = (
   }
 };
 
+export const isFirebaseStaffAuthenticated = (
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): boolean => {
+  const diag = getFirebaseAuthDiagnostics(projectId, apiKey);
+  return diag.signedIn && !diag.isAnonymous && Boolean(diag.email);
+};
+
+// En plan Spark (sin coste) Firebase Storage puede no estar habilitado;
+// si falla una subida por configuración/permisos, desactivamos reintentos durante la sesión.
+let storageUnavailableInSession = false;
+
 const isDataImageUrl = (val: unknown): val is string =>
   typeof val === 'string' && val.startsWith('data:image/');
 
@@ -260,17 +278,45 @@ const uploadInlineMediaToStorage = async (
   projectId: string,
   apiKey: string
 ): Promise<string> => {
+  const ext = dataUrl.startsWith('data:image/png') ? 'png' : 'jpg';
+  const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeField = fieldLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  // 1. Prioridad sin coste: Google Drive como disco duro (15 GB gratis, privado con token)
+  if (isDriveHardDriveConfigured()) {
+    const driveRef = await uploadDataUrlToDriveHardDrive({
+      dataUrl,
+      fileName: `${safeId}_${safeField}_${Date.now()}.${ext}`,
+      subfolder: `Media_${collectionName}`,
+    });
+    if (driveRef !== dataUrl) {
+      return driveRef;
+    }
+  }
+
+  // 2. Respaldo opcional: Firebase Storage (solo si está habilitado)
+  if (storageUnavailableInSession) {
+    return dataUrl;
+  }
   try {
     const { storage } = getFirebaseServices(projectId, apiKey);
-    const ext = dataUrl.startsWith('data:image/png') ? 'png' : 'jpg';
-    const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const safeField = fieldLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
     const path = `media/${collectionName}/${safeId}/${safeField}_${Date.now()}.${ext}`;
     const fileRef = storageRef(storage, path);
     await uploadString(fileRef, dataUrl, 'data_url');
     return await getDownloadURL(fileRef);
-  } catch {
-    // Si Storage no está disponible o falla offline, mantener el dataUrl para no perder datos
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (
+      msg.includes('storage/') ||
+      msg.includes('bucket') ||
+      msg.includes('unauthorized') ||
+      msg.includes('404') ||
+      msg.includes('cors') ||
+      msg.includes('network')
+    ) {
+      storageUnavailableInSession = true;
+    }
+    // Si Drive y Storage fallan (ej. offline), mantener el dataUrl para no perder nunca datos
     return dataUrl;
   }
 };
@@ -284,7 +330,10 @@ const externalizeCollectionMedia = async (
   if (collectionKey === 'ambulances') {
     return stripInlineVehicleDocs(items);
   }
-  if (collectionKey !== 'checklists' && collectionKey !== 'workOrders') {
+  if (
+    (!isDriveHardDriveConfigured() && storageUnavailableInSession) ||
+    (collectionKey !== 'checklists' && collectionKey !== 'workOrders')
+  ) {
     return items;
   }
 
@@ -898,6 +947,9 @@ export const uploadVehicleDocToStorage = async (
   projectId = DEFAULT_FIREBASE_CONFIG.projectId,
   apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
 ): Promise<{ ok: boolean; fileUrl?: string; error?: string }> => {
+  if (storageUnavailableInSession) {
+    return { ok: false, error: 'Firebase Storage no habilitado en plan gratuito.' };
+  }
   try {
     const { storage } = getFirebaseServices(projectId, apiKey);
     const safeUnit = ambulanceCodeOrId.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -909,6 +961,7 @@ export const uploadVehicleDocToStorage = async (
     const fileUrl = await getDownloadURL(fileRef);
     return { ok: true, fileUrl };
   } catch (err) {
+    storageUnavailableInSession = true;
     return {
       ok: false,
       error:
@@ -1125,6 +1178,68 @@ export const subscribeSharedGeminiApiKey = (
     },
     () => {
       // No interrumpir la app si todavía no hay permisos o documento ai_config
+    }
+  );
+};
+
+export const DRIVE_CONFIG_DOC_ID = 'drive_config';
+
+export interface SharedDriveConfig {
+  webhookUrl: string;
+  secretToken: string;
+}
+
+export const saveSharedDriveConfigToFirebase = async (
+  config: SharedDriveConfig,
+  updatedByRole: string,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; error?: string }> => {
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    await setDoc(doc(db, 'ambufleet_sync', DRIVE_CONFIG_DOC_ID), {
+      webhookUrl: config.webhookUrl.trim(),
+      secretToken: config.secretToken.trim(),
+      updatedAt: new Date().toISOString(),
+      updatedByRole,
+      clientId: LOCAL_CLIENT_ID,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la configuración de Drive en Firebase.',
+    };
+  }
+};
+
+export const subscribeSharedDriveConfig = (
+  onRemoteConfig: (config: SharedDriveConfig) => void,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): (() => void) => {
+  const { db } = getFirebaseServices(projectId, apiKey);
+  const ref = doc(db, 'ambufleet_sync', DRIVE_CONFIG_DOC_ID);
+
+  return onSnapshot(
+    ref,
+    (docSnap) => {
+      if (!docSnap.exists()) return;
+      const data = docSnap.data() as Record<string, unknown>;
+      const webhookUrl =
+        typeof data.webhookUrl === 'string' ? data.webhookUrl.trim() : '';
+      const secretToken =
+        typeof data.secretToken === 'string' ? data.secretToken.trim() : '';
+      if (webhookUrl || secretToken) {
+        onRemoteConfig({ webhookUrl, secretToken });
+      }
+    },
+    () => {
+      // No interrumpir la app si todavía no hay documento drive_config
     }
   );
 };

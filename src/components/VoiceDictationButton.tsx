@@ -1,6 +1,39 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Mic, Square, AlertCircle } from 'lucide-react';
 
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
 interface VoiceDictationButtonProps {
   onTranscript: (text: string) => void;
   label?: string;
@@ -13,8 +46,7 @@ export const VoiceDictationButton: React.FC<VoiceDictationButtonProps> = ({
   const [isListening, setIsListening] = useState(false);
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recognitionRef = useRef<any>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const onTranscriptRef = useRef(onTranscript);
 
   useEffect(() => {
@@ -54,14 +86,17 @@ export const VoiceDictationButton: React.FC<VoiceDictationButtonProps> = ({
       window.location.hostname !== '127.0.0.1'
     ) {
       setErrorMsg(
-        'En el móvil, el micrófono requiere HTTPS. Abre la app desde https://mahay78.github.io/gestion-ambulancias/'
+        'En el móvil, el micrófono requiere HTTPS. Abre la app desde la URL segura HTTPS.'
       );
       return;
     }
 
+    const winSpeech = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
     const SpeechRecognitionAPI =
-      (window as unknown as Record<string, unknown>).SpeechRecognition ||
-      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
+      winSpeech.SpeechRecognition || winSpeech.webkitSpeechRecognition;
 
     if (!SpeechRecognitionAPI) {
       setErrorMsg(
@@ -71,8 +106,7 @@ export const VoiceDictationButton: React.FC<VoiceDictationButtonProps> = ({
     }
 
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const recognition = new (SpeechRecognitionAPI as any)();
+      const recognition = new SpeechRecognitionAPI();
       recognitionRef.current = recognition;
       recognition.lang = 'es-ES';
       recognition.continuous = false;
@@ -84,8 +118,7 @@ export const VoiceDictationButton: React.FC<VoiceDictationButtonProps> = ({
         setInterimText('Escuchando...');
       };
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event) => {
         let finalChunk = '';
         let interimChunk = '';
 
@@ -111,8 +144,7 @@ export const VoiceDictationButton: React.FC<VoiceDictationButtonProps> = ({
         }
       };
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      recognition.onerror = (event: any) => {
+      recognition.onerror = (event) => {
         setIsListening(false);
         setInterimText('');
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
