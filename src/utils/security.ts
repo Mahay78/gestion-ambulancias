@@ -89,25 +89,54 @@ export const verifyManagerPin = async (pin: string): Promise<boolean> => {
   return digest === (savedHash || DEFAULT_PIN_HASH);
 };
 
-export const updateManagerPin = async (newPin: string): Promise<boolean> => {
-  const clean = newPin.trim();
-  if (!/^\d{4}$/.test(clean)) return false;
+export const isValidPersonalPin = (pin: string): boolean =>
+  /^\d{4,6}$/.test(pin.trim());
+
+export const hashPinPbkdf2 = async (pin: string): Promise<string | null> => {
+  const clean = pin.trim();
+  if (!isValidPersonalPin(clean)) return null;
   try {
     const salt = new Uint8Array(16);
     crypto.getRandomValues(salt);
     const derived = await pbkdf2Hex(clean, salt);
-    localStorage.setItem(
-      MANAGER_PIN_HASH_KEY,
-      `${PBKDF2_PREFIX}${bytesToHex(salt)}$${derived}`
-    );
-    return true;
+    return `${PBKDF2_PREFIX}${bytesToHex(salt)}$${derived}`;
   } catch {
     try {
-      const digest = await sha256Hex(clean);
-      localStorage.setItem(MANAGER_PIN_HASH_KEY, digest);
-      return true;
+      return await sha256Hex(clean);
     } catch {
-      return false;
+      return null;
     }
+  }
+};
+
+export const verifyPinAgainstHash = async (
+  pin: string,
+  savedHash: string
+): Promise<boolean> => {
+  const clean = pin.trim();
+  if (!isValidPersonalPin(clean) || !savedHash) return false;
+
+  if (savedHash.startsWith(PBKDF2_PREFIX)) {
+    const parts = savedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex, expectedHex] = parts;
+    const derived = await pbkdf2Hex(clean, hexToBytes(saltHex));
+    return derived === expectedHex;
+  }
+
+  const digest = await sha256Hex(clean);
+  return digest === savedHash;
+};
+
+export const updateManagerPin = async (newPin: string): Promise<boolean> => {
+  const clean = newPin.trim();
+  if (!/^\d{4}$/.test(clean)) return false;
+  const hashed = await hashPinPbkdf2(clean);
+  if (!hashed) return false;
+  try {
+    localStorage.setItem(MANAGER_PIN_HASH_KEY, hashed);
+    return true;
+  } catch {
+    return false;
   }
 };
