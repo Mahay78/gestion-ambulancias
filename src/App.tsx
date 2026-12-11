@@ -131,8 +131,13 @@ import {
   loadPendingSyncKeys,
   savePendingSyncKeys,
   mergeCollectionById,
+  filterActiveItems,
   stampEntityUpdate,
 } from './utils/syncMerge';
+import {
+  DeleteWorkOrderOptions,
+  computeWorkOrderDeletionEffects,
+} from './utils/workOrderDeletion';
 import { recordAppError } from './utils/errorLogger';
 import {
   hydrateAmbulancesWithFullFleet,
@@ -359,6 +364,11 @@ export function App() {
 
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>(() =>
     hydrateWorkOrders(safeLoadFromStorage(`${STORAGE_KEY}_workorders`, []))
+  );
+
+  const activeWorkOrders = useMemo(
+    () => filterActiveItems(workOrders),
+    [workOrders]
   );
 
   const [spareParts, setSpareParts] = useState<SparePart[]>(() =>
@@ -1741,7 +1751,7 @@ export function App() {
       .flatMap((c) => c.photos || []);
 
     const existingWo = options?.existingWorkOrderId
-      ? workOrders.find(
+      ? activeWorkOrders.find(
           (w) =>
             w.id === options.existingWorkOrderId &&
             w.ambulanceId === ambulanceId &&
@@ -1928,7 +1938,7 @@ export function App() {
     warranty: string,
     markAmbulanceAvailable: boolean
   ) => {
-    const wo = workOrders.find((w) => w.id === woId);
+    const wo = activeWorkOrders.find((w) => w.id === woId);
     if (!wo) return;
     const today = getLocalDateString();
     const cleanReport = workshopReport.trim();
@@ -1957,7 +1967,7 @@ export function App() {
     );
 
     if (markAmbulanceAvailable) {
-      const hasOtherInShop = workOrders.some(
+      const hasOtherInShop = activeWorkOrders.some(
         (other) =>
           other.id !== woId &&
           other.ambulanceId === wo.ambulanceId &&
@@ -2100,7 +2110,7 @@ export function App() {
 
     if (action.type === 'attach_part_to_wo') {
       const part = spareParts.find((p) => p.id === action.partId);
-      const wo = workOrders.find((w) => w.id === action.workOrderId);
+      const wo = activeWorkOrders.find((w) => w.id === action.workOrderId);
       if (!part || !wo) {
         return { ok: false, message: 'Orden o repuesto no encontrado.' };
       }
@@ -2118,7 +2128,7 @@ export function App() {
     }
 
     if (action.type === 'close_work_order') {
-      const wo = workOrders.find((w) => w.id === action.workOrderId);
+      const wo = activeWorkOrders.find((w) => w.id === action.workOrderId);
       if (!wo) {
         return { ok: false, message: 'No se encontró la orden de taller.' };
       }
@@ -2447,7 +2457,7 @@ export function App() {
     );
 
     if (markAmbulanceAvailable) {
-      const hasOtherActiveWo = workOrders.some(
+      const hasOtherActiveWo = activeWorkOrders.some(
         (w) =>
           w.ambulanceId === chk.ambulanceId &&
           w.id !== chk.linkedWorkOrderId &&
@@ -2460,7 +2470,7 @@ export function App() {
 
     const amb = ambulances.find((a) => a.id === chk.ambulanceId);
     const linkedWo = chk.linkedWorkOrderId
-      ? workOrders.find((w) => w.id === chk.linkedWorkOrderId)
+      ? activeWorkOrders.find((w) => w.id === chk.linkedWorkOrderId)
       : undefined;
     const linkedWs = linkedWo
       ? workshops.find((w) => w.id === linkedWo.workshopId)
@@ -2493,7 +2503,7 @@ export function App() {
   };
 
   const handleUpdateWorkOrderStatus = (woId: string, status: WorkOrderStatus) => {
-    const wo = workOrders.find((w) => w.id === woId);
+    const wo = activeWorkOrders.find((w) => w.id === woId);
     if (wo && wo.status !== status) {
       logAudit('Estado orden taller', wo.code, `${wo.status} -> ${status}`);
     }
@@ -2520,7 +2530,7 @@ export function App() {
       if (status === 'En taller') {
         handleUpdateAmbulanceStatus(wo.ambulanceId, 'En taller');
       } else if (status === 'Cerrada') {
-        const hasOtherInShop = workOrders.some(
+        const hasOtherInShop = activeWorkOrders.some(
           (other) =>
             other.id !== woId &&
             other.ambulanceId === wo.ambulanceId &&
@@ -2598,7 +2608,7 @@ export function App() {
     quantity: number
   ) => {
     const part = spareParts.find((p) => p.id === partId);
-    const wo = workOrders.find((w) => w.id === woId);
+    const wo = activeWorkOrders.find((w) => w.id === woId);
     if (!part || !wo) return;
     if (part.stockQuantity < quantity) {
       alert(
@@ -2642,6 +2652,7 @@ export function App() {
                   deductedFromStock: true,
                 },
               ],
+              updatedAt: new Date().toISOString(),
             }
           : item
       )
@@ -2649,7 +2660,7 @@ export function App() {
   };
 
   const handleRemovePartFromWorkOrder = (woId: string, partIndex: number) => {
-    const wo = workOrders.find((w) => w.id === woId);
+    const wo = activeWorkOrders.find((w) => w.id === woId);
     if (!wo) return;
     const removedEntry = wo.partsUsed[partIndex];
     if (!removedEntry) return;
@@ -2679,9 +2690,101 @@ export function App() {
           ? {
               ...item,
               partsUsed: item.partsUsed.filter((_, idx) => idx !== partIndex),
+              updatedAt: new Date().toISOString(),
             }
           : item
       )
+    );
+  };
+
+  const handleDeleteWorkOrder = (
+    woId: string,
+    options: DeleteWorkOrderOptions
+  ) => {
+    if (currentRole !== 'Encargado') return;
+
+    const effects = computeWorkOrderDeletionEffects({
+      woId,
+      workOrders,
+      ambulances,
+      checklists,
+      options,
+    });
+    if (!effects) return;
+
+    const { targetWo } = effects;
+    const amb = ambulances.find((a) => a.id === targetWo.ambulanceId);
+
+    // 1. Marcar tombstone deletedAt en workOrders para sincronizar borrado en todos los dispositivos
+    setWorkOrders(effects.nextWorkOrders);
+
+    // 2. Devolver repuestos suministrados al stock del almacén si se solicitó
+    if (effects.stockRestorations.length > 0) {
+      const restorationMap = new Map<string, number>();
+      effects.stockRestorations.forEach((entry) => {
+        restorationMap.set(entry.partId, entry.quantity);
+        const part = spareParts.find((p) => p.id === entry.partId);
+        if (part) {
+          recordStockMovement(
+            part,
+            'Ajuste',
+            entry.quantity,
+            `Devolución por orden eliminada ${targetWo.code} (${amb?.code || ''})`,
+            `${currentRole} de Flota`
+          );
+        }
+      });
+      setSpareParts((prev) =>
+        prev.map((p) => {
+          const restoreQty = restorationMap.get(p.id);
+          return restoreQty
+            ? stampEntityUpdate({ ...p, stockQuantity: p.stockQuantity + restoreQty })
+            : p;
+        })
+      );
+    }
+
+    // 3. Recalcular estado de ambulancia (En taller -> Disponible si no tiene otra OT en taller)
+    if (effects.nextAmbulanceStatus) {
+      handleUpdateAmbulanceStatus(
+        targetWo.ambulanceId,
+        effects.nextAmbulanceStatus
+      );
+    }
+
+    // 4. Reabrir partes/checklists origen en Pizarra si se solicitó
+    if (effects.reopenedChecklistIds.length > 0) {
+      const reopenSet = new Set(effects.reopenedChecklistIds);
+      setChecklists((prev) =>
+        prev.map((chk) =>
+          reopenSet.has(chk.id)
+            ? stampEntityUpdate({
+                ...chk,
+                workshopStatus: 'Pendiente de Asignar Taller',
+                linkedWorkOrderId: undefined,
+                sentItemIds: [],
+              })
+            : chk
+        )
+      );
+    }
+
+    // 5. Registrar en historial de auditoría
+    const summaryDetails = [
+      targetWo.title,
+      effects.stockRestorations.length > 0
+        ? `devueltos ${effects.stockRestorations.reduce((a, b) => a + b.quantity, 0)} repuestos`
+        : null,
+      effects.reopenedChecklistIds.length > 0 ? 'parte reabierto en Pizarra' : null,
+      effects.nextAmbulanceStatus ? `unidad -> ${effects.nextAmbulanceStatus}` : null,
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    logAudit(
+      'Orden taller eliminada',
+      `${targetWo.code}${amb ? ` • ${amb.code}` : ''}`,
+      summaryDetails
     );
   };
 
@@ -2702,7 +2805,11 @@ export function App() {
     >
   ) => {
     setWorkOrders((prev) =>
-      prev.map((wo) => (wo.id === woId ? { ...wo, ...patch } : wo))
+      prev.map((wo) =>
+        wo.id === woId
+          ? { ...wo, ...patch, updatedAt: new Date().toISOString() }
+          : wo
+      )
     );
   };
 
@@ -2727,7 +2834,7 @@ export function App() {
     newPhotoUrl?: string
   ) => {
     if (newPhotoUrl && newPhotoUrl.startsWith('data:') && isDriveHardDriveConfigured()) {
-      const wo = workOrders.find((w) => w.id === woId);
+      const wo = activeWorkOrders.find((w) => w.id === woId);
       const amb = wo ? ambulances.find((a) => a.id === wo.ambulanceId) : undefined;
       if (wo && amb) {
         void uploadDataUrlToDriveHardDrive({
@@ -3188,7 +3295,7 @@ export function App() {
     for (const amb of ambulances) {
       const autoTodos = collectUnitTodos(
         amb,
-        workOrders,
+        activeWorkOrders,
         checklists,
         preventiveSchedules,
         todayStr
@@ -3200,7 +3307,7 @@ export function App() {
       }
     }
     return { pizarraBadgeCount: totalTodos, criticalUnitsCount: criticalUnits };
-  }, [ambulances, workOrders, checklists, preventiveSchedules]);
+  }, [ambulances, activeWorkOrders, checklists, preventiveSchedules]);
 
   const totalAlertsCount = useMemo(
     () =>
@@ -3208,15 +3315,15 @@ export function App() {
         ambulances,
         preventiveSchedules,
         spareParts,
-        workOrders,
+        workOrders: activeWorkOrders,
         workshops,
       }).length,
-    [ambulances, preventiveSchedules, spareParts, workOrders, workshops]
+    [ambulances, preventiveSchedules, spareParts, activeWorkOrders, workshops]
   );
 
   const openOrdersCount = useMemo(
-    () => workOrders.filter((w) => w.status !== 'Cerrada').length,
-    [workOrders]
+    () => activeWorkOrders.filter((w) => w.status !== 'Cerrada').length,
+    [activeWorkOrders]
   );
 
   const lowStockCount = useMemo(
@@ -4097,7 +4204,7 @@ export function App() {
             ambulances={ambulances}
             preventiveSchedules={preventiveSchedules}
             checklists={checklists}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             spareParts={spareParts}
             onNavigate={setActiveTab}
             onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
@@ -4108,7 +4215,7 @@ export function App() {
         {activeTab === 'pizarra' && (
           <PizarraView
             ambulances={ambulances}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             checklists={checklists}
             preventiveSchedules={preventiveSchedules}
             workshops={workshops}
@@ -4232,7 +4339,7 @@ export function App() {
               <FleetView
                 ambulances={ambulances}
                 spareParts={spareParts}
-                workOrders={workOrders}
+                workOrders={activeWorkOrders}
                 checklists={checklists}
                 preventiveSchedules={preventiveSchedules}
                 stockMovements={stockMovements}
@@ -4261,7 +4368,7 @@ export function App() {
           <ChecklistView
             ambulances={ambulances}
             checklists={checklists}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             workshops={workshops}
             closedReports={closedReports}
             onSubmitChecklist={handleSubmitChecklist}
@@ -4287,7 +4394,7 @@ export function App() {
               >
                 <Wrench className="w-4 h-4" />
                 Órdenes Externas (
-                {workOrders.filter((w) => w.status !== 'Cerrada').length} abiertas)
+                {activeWorkOrders.filter((w) => w.status !== 'Cerrada').length} abiertas)
               </button>
               <button
                 type="button"
@@ -4309,7 +4416,7 @@ export function App() {
             {ordersSubTab === 'workshops' || activeTab === 'workshops' ? (
               <WorkshopsView
                 workshops={workshops}
-                workOrders={workOrders}
+                workOrders={activeWorkOrders}
                 ambulances={ambulances}
                 currentRole={currentRole}
                 onAddWorkshop={handleAddWorkshop}
@@ -4320,8 +4427,9 @@ export function App() {
               <WorkOrdersView
                 ambulances={ambulances}
                 workshops={workshops}
-                workOrders={workOrders}
+                workOrders={activeWorkOrders}
                 spareParts={spareParts}
+                currentRole={currentRole}
                 initialSelectedWoId={focusedWorkOrderId}
                 onCreateWorkOrder={handleCreateWorkOrder}
                 onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
@@ -4331,6 +4439,7 @@ export function App() {
                 onUpdateWorkOrderSignatureAndPhotos={
                   handleUpdateWorkOrderSignatureAndPhotos
                 }
+                onDeleteWorkOrder={handleDeleteWorkOrder}
               />
             )}
           </div>
@@ -4341,7 +4450,7 @@ export function App() {
             spareParts={spareParts}
             ambulances={ambulances}
             workshops={workshops}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             stockMovements={stockMovements}
             currentRole={currentRole}
             onAddSparePart={handleAddSparePart}
@@ -4373,7 +4482,7 @@ export function App() {
             workshops={workshops}
             preventiveSchedules={preventiveSchedules}
             checklists={checklists}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             spareParts={spareParts}
             stockMovements={stockMovements}
             onDownloadJsonBackup={handleDownloadJsonBackup}
@@ -4507,7 +4616,7 @@ export function App() {
             fleetContext={{
               ambulances,
               workshops,
-              workOrders,
+              workOrders: activeWorkOrders,
               checklists,
               preventiveSchedules,
               spareParts,
@@ -4532,7 +4641,7 @@ export function App() {
         <Suspense fallback={null}>
           <BreakdownReportModal
             ambulances={ambulances}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             checklists={checklists}
             workshops={workshops}
             onClose={() => setShowBreakdownReportModal(false)}
@@ -4544,7 +4653,7 @@ export function App() {
         <Suspense fallback={null}>
           <GlobalSearchModal
             ambulances={ambulances}
-            workOrders={workOrders}
+            workOrders={activeWorkOrders}
             workshops={workshops}
             spareParts={spareParts}
             checklists={checklists}
@@ -4570,7 +4679,7 @@ export function App() {
           ambulances={ambulances}
           preventiveSchedules={preventiveSchedules}
           spareParts={spareParts}
-          workOrders={workOrders}
+          workOrders={activeWorkOrders}
           workshops={workshops}
           onNavigate={(tab, ambId) => {
             if (ambId) setQrSelectedAmbId(ambId);

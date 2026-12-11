@@ -3,6 +3,7 @@ import {
   Ambulance,
   ExternalWorkshop,
   SparePart,
+  UserRole,
   WorkOrder,
   WorkOrderPriority,
   WorkOrderStatus,
@@ -24,6 +25,7 @@ import {
   WorkshopMessageMode,
   draftWorkshopMessageWithAi,
 } from '../utils/aiCopilot';
+import { DeleteWorkOrderOptions } from '../utils/workOrderDeletion';
 import {
   Plus,
   PackagePlus,
@@ -46,6 +48,7 @@ interface WorkOrdersViewProps {
   workshops: ExternalWorkshop[];
   workOrders: WorkOrder[];
   spareParts: SparePart[];
+  currentRole?: UserRole;
   initialSelectedWoId?: string;
   onCreateWorkOrder: (wo: Omit<WorkOrder, 'id' | 'code'>) => void;
   onUpdateWorkOrderStatus: (woId: string, status: WorkOrderStatus) => void;
@@ -72,6 +75,7 @@ interface WorkOrdersViewProps {
     workshopConformitySignature?: string,
     newPhotoUrl?: string
   ) => void;
+  onDeleteWorkOrder?: (woId: string, options: DeleteWorkOrderOptions) => void;
 }
 
 export const calculateDowntimeDays = (
@@ -98,6 +102,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   workshops,
   workOrders,
   spareParts,
+  currentRole = 'Encargado',
   initialSelectedWoId,
   onCreateWorkOrder,
   onUpdateWorkOrderStatus,
@@ -105,6 +110,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   onRemovePartFromWorkOrder,
   onUpdateWorkOrderDetails,
   onUpdateWorkOrderSignatureAndPhotos,
+  onDeleteWorkOrder,
 }) => {
   const [selectedWoId, setSelectedWoId] = useState<string>(
     initialSelectedWoId || workOrders[0]?.id || ''
@@ -123,6 +129,9 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   const [partsReceivedByInput, setPartsReceivedByInput] = useState('');
   const [confirmCloseWo, setConfirmCloseWo] = useState<WorkOrder | null>(null);
   const [closeNote, setCloseNote] = useState('');
+  const [confirmDeleteWo, setConfirmDeleteWo] = useState<WorkOrder | null>(null);
+  const [deleteRestoreParts, setDeleteRestoreParts] = useState<boolean>(true);
+  const [deleteReopenChecklist, setDeleteReopenChecklist] = useState<boolean>(true);
   const [aiDraftModal, setAiDraftModal] = useState<{
     wo: WorkOrder;
     amb?: Ambulance;
@@ -515,6 +524,21 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                           >
                             <FileCheck2 className="w-3.5 h-3.5" />
                             Albarán Repuestos ({selectedWo.partsDeliverySignature ? 'Firmado' : 'Firmar / PDF'})
+                          </button>
+                        )}
+                        {currentRole === 'Encargado' && onDeleteWorkOrder && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteRestoreParts(true);
+                              setDeleteReopenChecklist(true);
+                              setConfirmDeleteWo(selectedWo);
+                            }}
+                            className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600 text-xs font-semibold flex items-center gap-1.5 transition"
+                            title="Eliminar esta orden de taller"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Eliminar
                           </button>
                         )}
                         <div className="w-full sm:w-auto">
@@ -1612,6 +1636,124 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
           </div>
         </div>
       )}
+      {confirmDeleteWo && onDeleteWorkOrder && (() => {
+        const delAmb = ambulances.find((a) => a.id === confirmDeleteWo.ambulanceId);
+        const delWs = workshops.find((w) => w.id === confirmDeleteWo.workshopId);
+        const deductiblePartsQty = confirmDeleteWo.partsUsed
+          .filter((p) => p.deductedFromStock === true)
+          .reduce((acc, p) => acc + p.quantity, 0);
+        const willReturnAvailable =
+          delAmb?.status === 'En taller' &&
+          !workOrders.some(
+            (other) =>
+              other.id !== confirmDeleteWo.id &&
+              other.ambulanceId === confirmDeleteWo.ambulanceId &&
+              other.status === 'En taller'
+          );
+
+        return (
+          <div
+            onClick={() => setConfirmDeleteWo(null)}
+            className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-rose-200 overflow-hidden animate-panel-in"
+            >
+              <div className="px-5 py-4 bg-rose-700 text-white flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-rose-200 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-extrabold">
+                    Eliminar Orden {confirmDeleteWo.code}
+                  </h3>
+                  <p className="text-[11px] text-rose-100">
+                    {delAmb ? `${delAmb.code} (${delAmb.plate})` : 'Ambulancia'} •{' '}
+                    {delWs?.name || 'Taller externo'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-xs">
+                <p className="text-slate-700 leading-relaxed">
+                  Vas a eliminar la orden{' '}
+                  <strong className="text-slate-900">{confirmDeleteWo.code}</strong>{' '}
+                  («{confirmDeleteWo.title}»). El borrado quedará registrado en el
+                  historial de auditoría y se sincronizará con todos los dispositivos.
+                </p>
+
+                {deductiblePartsQty > 0 && (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteRestoreParts}
+                      onChange={(e) => setDeleteRestoreParts(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-emerald-400 text-emerald-600 shrink-0"
+                    />
+                    <span className="text-emerald-950 font-bold">
+                      Devolver {deductiblePartsQty} repuesto(s) suministrado(s) al
+                      stock del almacén
+                    </span>
+                  </label>
+                )}
+
+                {confirmDeleteWo.sourceChecklistId && (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50 border border-blue-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteReopenChecklist}
+                      onChange={(e) =>
+                        setDeleteReopenChecklist(e.target.checked)
+                      }
+                      className="mt-0.5 w-4 h-4 rounded border-blue-400 text-blue-600 shrink-0"
+                    />
+                    <span className="text-blue-950 font-bold">
+                      Recuperar la incidencia en Pizarra como «Pendiente de
+                      asignar taller»
+                    </span>
+                  </label>
+                )}
+
+                {willReturnAvailable && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold text-[11px]">
+                    ℹ️ Como no tiene otra orden en taller,{' '}
+                    <strong>{delAmb?.code}</strong> pasará automáticamente a estado{' '}
+                    <strong>Disponible</strong>.
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteWo(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const deletingId = confirmDeleteWo.id;
+                      const fallbackNext = workOrders.find(
+                        (w) => w.id !== deletingId
+                      );
+                      onDeleteWorkOrder(deletingId, {
+                        restorePartsToStock: deleteRestoreParts,
+                        reopenSourceChecklists: deleteReopenChecklist,
+                      });
+                      setConfirmDeleteWo(null);
+                      setSelectedWoId(fallbackNext?.id || '');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Sí, eliminar orden
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
