@@ -138,6 +138,10 @@ import {
   DeleteWorkOrderOptions,
   computeWorkOrderDeletionEffects,
 } from './utils/workOrderDeletion';
+import {
+  appendWorkOrderTimelineEvent,
+  buildReopenedWorkOrder,
+} from './utils/workOrderEnhancements';
 import { recordAppError } from './utils/errorLogger';
 import {
   hydrateAmbulancesWithFullFleet,
@@ -2391,10 +2395,18 @@ export function App() {
 
   // --- Handlers Órdenes de Reparación Externas ---
   const handleCreateWorkOrder = (woData: Omit<WorkOrder, 'id' | 'code'>) => {
+    const wsTarget = workshops.find((w) => w.id === woData.workshopId);
     const newWo: WorkOrder = stampEntityUpdate({
       ...woData,
       id: `wo-${Date.now()}`,
       code: getNextWorkOrderCode(workOrders),
+      timeline: appendWorkOrderTimelineEvent(woData.timeline, {
+        by: woData.reportedBy || `${currentRole} de Flota`,
+        action: 'Orden creada',
+        detail: `${woData.status} • ${wsTarget?.name || 'Taller Externo'}${
+          woData.estimatedExitDate ? ` • Salida prevista ${woData.estimatedExitDate}` : ''
+        }`,
+      }),
     });
     setWorkOrders((prev) => [newWo, ...prev]);
     const ambTarget = ambulances.find((a) => a.id === woData.ambulanceId);
@@ -2521,6 +2533,14 @@ export function App() {
                   : w.exitDate,
               completedAt:
                 status === 'Cerrada' ? today : w.completedAt,
+              timeline:
+                w.status !== status
+                  ? appendWorkOrderTimelineEvent(w.timeline, {
+                      by: `${currentRole} de Flota`,
+                      action: 'Cambio de estado',
+                      detail: `${w.status} → ${status}`,
+                    })
+                  : w.timeline,
             })
           : w
       )
@@ -2640,7 +2660,7 @@ export function App() {
     setWorkOrders((prev) =>
       prev.map((item) =>
         item.id === woId
-          ? {
+          ? stampEntityUpdate({
               ...item,
               partsUsed: [
                 ...item.partsUsed,
@@ -2652,8 +2672,12 @@ export function App() {
                   deductedFromStock: true,
                 },
               ],
-              updatedAt: new Date().toISOString(),
-            }
+              timeline: appendWorkOrderTimelineEvent(item.timeline, {
+                by: `${currentRole} de Flota`,
+                action: 'Repuesto suministrado',
+                detail: `${quantity}× ${part.name} (${part.sku})`,
+              }),
+            })
           : item
       )
     );
@@ -2678,7 +2702,10 @@ export function App() {
       setSpareParts((prev) =>
         prev.map((p) =>
           p.id === part.id
-            ? { ...p, stockQuantity: p.stockQuantity + removedEntry.quantity }
+            ? stampEntityUpdate({
+                ...p,
+                stockQuantity: p.stockQuantity + removedEntry.quantity,
+              })
             : p
         )
       );
@@ -2687,11 +2714,15 @@ export function App() {
     setWorkOrders((prev) =>
       prev.map((item) =>
         item.id === woId
-          ? {
+          ? stampEntityUpdate({
               ...item,
               partsUsed: item.partsUsed.filter((_, idx) => idx !== partIndex),
-              updatedAt: new Date().toISOString(),
-            }
+              timeline: appendWorkOrderTimelineEvent(item.timeline, {
+                by: `${currentRole} de Flota`,
+                action: 'Repuesto devuelto',
+                detail: `${removedEntry.quantity}× ${removedEntry.partName} (${removedEntry.sku})`,
+              }),
+            })
           : item
       )
     );
@@ -2793,8 +2824,16 @@ export function App() {
     patch: Partial<
       Pick<
         WorkOrder,
+        | 'ambulanceId'
         | 'workshopId'
+        | 'type'
+        | 'priority'
+        | 'title'
+        | 'description'
+        | 'reportedBy'
+        | 'mileageAtEntry'
         | 'entryDate'
+        | 'estimatedExitDate'
         | 'exitDate'
         | 'workshopReport'
         | 'warranty'
@@ -2802,14 +2841,96 @@ export function App() {
         | 'partsDeliveryDate'
         | 'partsReceivedBy'
       >
-    >
+    >,
+    editSummary?: string
   ) => {
+    const existing = activeWorkOrders.find((w) => w.id === woId);
+    const actor = `${currentRole} de Flota`;
+
     setWorkOrders((prev) =>
-      prev.map((wo) =>
-        wo.id === woId
-          ? { ...wo, ...patch, updatedAt: new Date().toISOString() }
-          : wo
-      )
+      prev.map((wo) => {
+        if (wo.id !== woId) return wo;
+        let nextTimeline = wo.timeline;
+        if (editSummary) {
+          nextTimeline = appendWorkOrderTimelineEvent(nextTimeline, {
+            by: actor,
+            action: 'Orden editada',
+            detail: editSummary,
+          });
+        } else if (patch.partsDeliverySignature && !wo.partsDeliverySignature) {
+          nextTimeline = appendWorkOrderTimelineEvent(nextTimeline, {
+            by: actor,
+            action: 'Albarán repuestos firmado',
+            detail: patch.partsReceivedBy
+              ? `Recibido por ${patch.partsReceivedBy}`
+              : 'Entrega firmada por taller',
+          });
+        }
+        return stampEntityUpdate({
+          ...wo,
+          ...patch,
+          timeline: nextTimeline,
+        });
+      })
+    );
+
+    if (existing && editSummary) {
+      const amb = ambulances.find(
+        (a) => a.id === (patch.ambulanceId || existing.ambulanceId)
+      );
+      logAudit(
+        'Orden taller editada',
+        `${existing.code}${amb ? ` • ${amb.code}` : ''}`,
+        editSummary
+      );
+    }
+
+    // Si cambió la ambulancia asignada en una orden 'En taller', recalcular estados de ambas
+    if (
+      existing &&
+      patch.ambulanceId &&
+      patch.ambulanceId !== existing.ambulanceId &&
+      existing.status === 'En taller'
+    ) {
+      const oldAmbStillInShop = activeWorkOrders.some(
+        (other) =>
+          other.id !== woId &&
+          other.ambulanceId === existing.ambulanceId &&
+          other.status === 'En taller'
+      );
+      if (!oldAmbStillInShop) {
+        const oldAmb = ambulances.find((a) => a.id === existing.ambulanceId);
+        if (oldAmb && oldAmb.status === 'En taller') {
+          handleUpdateAmbulanceStatus(existing.ambulanceId, 'Disponible');
+        }
+      }
+      handleUpdateAmbulanceStatus(patch.ambulanceId, 'En taller');
+    }
+  };
+
+  const handleReopenWorkOrder = (
+    woId: string,
+    targetStatus: 'En taller' | 'Asignada',
+    reason: string
+  ) => {
+    if (currentRole !== 'Encargado') return;
+    const wo = activeWorkOrders.find((w) => w.id === woId);
+    if (!wo || wo.status !== 'Cerrada') return;
+
+    const actor = `${currentRole} de Flota`;
+    const reopened = buildReopenedWorkOrder(wo, targetStatus, reason, actor);
+
+    setWorkOrders((prev) => prev.map((item) => (item.id === woId ? reopened : item)));
+
+    if (targetStatus === 'En taller') {
+      handleUpdateAmbulanceStatus(wo.ambulanceId, 'En taller');
+    }
+
+    const amb = ambulances.find((a) => a.id === wo.ambulanceId);
+    logAudit(
+      'Orden taller reabierta',
+      `${wo.code}${amb ? ` • ${amb.code}` : ''}`,
+      `Cerrada → ${targetStatus} • ${reopened.reopenReason || ''}`
     );
   };
 
@@ -4439,6 +4560,7 @@ export function App() {
                 onUpdateWorkOrderSignatureAndPhotos={
                   handleUpdateWorkOrderSignatureAndPhotos
                 }
+                onReopenWorkOrder={handleReopenWorkOrder}
                 onDeleteWorkOrder={handleDeleteWorkOrder}
               />
             )}

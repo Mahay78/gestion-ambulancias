@@ -7,6 +7,11 @@ import {
 } from '../types';
 import { getLocalDateString } from './dateUtils';
 import { resolveDriveMediaSrc } from './driveMedia';
+import {
+  buildDisplayWorkOrderTimeline,
+  formatTimelineTimestamp,
+  getWorkOrderSlaStatus,
+} from './workOrderEnhancements';
 
 export const escapeHtml = (unsafe?: string | number): string => {
   if (unsafe === undefined || unsafe === null) return '';
@@ -311,10 +316,12 @@ export const printWorkOrderReport = async (
   const win = window.open('', '_blank');
   if (!win) return;
   const qrHtml = await getUnitQrHtml(amb);
+  const sla = getWorkOrderSlaStatus(wo, getLocalDateString());
+  const totalPartsQty = wo.partsUsed.reduce((sum, p) => sum + p.quantity, 0);
 
   const partsHtml =
     wo.partsUsed.length > 0
-      ? wo.partsUsed
+      ? `${wo.partsUsed
           .map(
             (p) => `
           <tr>
@@ -329,7 +336,13 @@ export const printWorkOrderReport = async (
             )} uds.</td>
           </tr>`
           )
-          .join('')
+          .join('')}
+          <tr style="background:#f8fafc;font-weight:bold;">
+            <td colspan="2" style="padding:6px 8px;border:1px solid #cbd5e1;font-size:11px;text-align:right;">Total repuestos suministrados (sin importe):</td>
+            <td style="padding:6px 8px;border:1px solid #cbd5e1;font-size:12px;text-align:center;">${escapeHtml(
+              totalPartsQty
+            )} uds.</td>
+          </tr>`
       : `<tr><td colspan="3" style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-size:12px;">Sin repuestos propios suministrados</td></tr>`;
 
   const resolvedWoPhotos = await Promise.all(
@@ -340,18 +353,64 @@ export const printWorkOrderReport = async (
     .filter(isSafePrintImageSrc);
   const photosHtml =
     safePhotos.length > 0
-      ? `<div style="margin-top:16px;">
+      ? `<div class="avoid-break" style="margin-top:16px;">
           <h3 style="font-size:13px;margin-bottom:8px;">Fotografías de la Avería / Intervención (${safePhotos.length})</h3>
           <div style="display:flex;flex-wrap:wrap;gap:10px;">
             ${safePhotos
               .map(
                 (p) =>
-                  `<img src="${escapeHtml(p)}" style="width:200px;height:140px;object-fit:cover;border:1px solid #94a3b8;border-radius:6px;" />`
+                  `<img src="${escapeHtml(p)}" style="width:190px;height:132px;object-fit:cover;border:1px solid #94a3b8;border-radius:6px;" />`
               )
               .join('')}
           </div>
         </div>`
       : '';
+
+  const timelineEvents = buildDisplayWorkOrderTimeline(wo);
+  const timelineHtml =
+    timelineEvents.length > 0
+      ? `<div class="avoid-break" style="margin-top:16px;">
+          <h3 style="font-size:13px;margin-bottom:6px;">Historial / Línea de Tiempo de la Orden</h3>
+          <table>
+            <thead>
+              <tr style="background:#f1f5f9;font-size:10px;text-align:left;">
+                <th style="padding:5px 8px;border:1px solid #cbd5e1;width:120px;">Fecha / Hora</th>
+                <th style="padding:5px 8px;border:1px solid #cbd5e1;width:130px;">Evento</th>
+                <th style="padding:5px 8px;border:1px solid #cbd5e1;">Detalle</th>
+                <th style="padding:5px 8px;border:1px solid #cbd5e1;width:120px;">Responsable</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${timelineEvents
+                .map(
+                  (ev) => `<tr>
+                    <td style="padding:5px 8px;border:1px solid #cbd5e1;font-size:10px;font-family:monospace;">${escapeHtml(
+                      formatTimelineTimestamp(ev.at)
+                    )}</td>
+                    <td style="padding:5px 8px;border:1px solid #cbd5e1;font-size:10px;font-weight:700;">${escapeHtml(
+                      ev.action
+                    )}</td>
+                    <td style="padding:5px 8px;border:1px solid #cbd5e1;font-size:10px;">${escapeHtml(
+                      ev.detail
+                    )}</td>
+                    <td style="padding:5px 8px;border:1px solid #cbd5e1;font-size:10px;color:#475569;">${escapeHtml(
+                      ev.by
+                    )}</td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>`
+      : '';
+
+  const reopenBannerHtml = wo.reopenedAt
+    ? `<div style="margin-top:12px;padding:8px 12px;border:1px solid #f59e0b;background:#fffbeb;border-radius:6px;font-size:11px;color:#92400e;">
+        <strong>Orden reabierta el ${escapeHtml(wo.reopenedAt)}:</strong> ${escapeHtml(
+          wo.reopenReason || 'Reapertura registrada por Encargado'
+        )}
+      </div>`
+    : '';
 
   const resolvedInspectorSig = wo.inspectorSignature
     ? await resolveDriveMediaSrc(wo.inspectorSignature)
@@ -375,14 +434,19 @@ export const printWorkOrderReport = async (
         amb?.plate
       )}</title>
       <style>
-        body { font-family: Arial, sans-serif; color: #0f172a; margin: 24px; }
+        @page { size: A4; margin: 14mm; }
+        body { font-family: system-ui, -apple-system, Arial, sans-serif; color: #0f172a; margin: 20px auto; max-width: 820px; }
         table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-        @media print { .no-print { display: none; } }
+        .avoid-break { break-inside: avoid; page-break-inside: avoid; }
+        @media print {
+          body { margin: 0; max-width: none; }
+          .no-print { display: none; }
+        }
       </style>
     </head>
     <body>
       <div class="no-print" style="margin-bottom:16px;text-align:right;">
-        <button onclick="window.print()" style="padding:8px 16px;background:#2563eb;color:white;border:none;border-radius:6px;font-weight:bold;cursor:pointer;">
+        <button onclick="window.print()" style="padding:8px 16px;background:#0f172a;color:white;border:none;border-radius:8px;font-weight:bold;cursor:pointer;">
           Imprimir Volante de Taller Externo / Guardar PDF
         </button>
       </div>
@@ -392,19 +456,30 @@ export const printWorkOrderReport = async (
           <h1 style="font-size:18px;margin:0;">ORDEN DE REPARACIÓN EXTERNA — ${escapeHtml(
             wo.code
           )}</h1>
-          <p style="font-size:12px;color:#475569;margin:4px 0 0;">Ambu-lzflota • Gestión de Flota de Ambulancias</p>
+          <p style="font-size:12px;color:#475569;margin:4px 0 0;">Ambu-lzflota • Gestión de Flota de Ambulancias (${escapeHtml(
+            wo.type
+          )})</p>
         </div>
         <div style="display:flex;align-items:flex-start;gap:10px;">
-          <div style="text-align:right;font-size:12px;">
+          <div style="text-align:right;font-size:11.5px;line-height:1.5;">
             <strong>Estado:</strong> ${escapeHtml(wo.status)}<br/>
             <strong>Prioridad:</strong> ${escapeHtml(wo.priority)}<br/>
             <strong>Entrada:</strong> ${escapeHtml(
               wo.entryDate || wo.createdAt
-            )} ${wo.exitDate ? `| <strong>Salida:</strong> ${escapeHtml(wo.exitDate)}` : ''}
+            )} ${wo.exitDate ? `| <strong>Salida:</strong> ${escapeHtml(wo.exitDate)}` : ''}<br/>
+            ${
+              wo.estimatedExitDate
+                ? `<strong>Salida prevista (SLA):</strong> ${escapeHtml(
+                    wo.estimatedExitDate
+                  )}${sla.label ? ` (${escapeHtml(sla.label)})` : ''}`
+                : ''
+            }
           </div>
           ${qrHtml}
         </div>
       </div>
+
+      ${reopenBannerHtml}
 
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;background:#f8fafc;padding:12px;border:1px solid #cbd5e1;border-radius:8px;margin-top:14px;font-size:12px;">
         <div><strong>Unidad:</strong> ${escapeHtml(amb?.code)} (${escapeHtml(
@@ -427,14 +502,14 @@ export const printWorkOrderReport = async (
         <p style="margin:0 0 6px;"><strong>Motivo de la Reparación:</strong> ${escapeHtml(
           wo.title
         )}</p>
-        <p style="margin:0;"><strong>Descripción / Síntomas:</strong> ${escapeHtml(
+        <p style="margin:0;white-space:pre-line;"><strong>Descripción / Síntomas:</strong> ${escapeHtml(
           wo.description
         )}</p>
       </div>
 
       <div style="margin-top:14px;font-size:12px;background:#fff;border:1px solid #cbd5e1;padding:12px;border-radius:6px;">
         <p style="margin:0 0 6px;"><strong>Informe del Taller Externo:</strong></p>
-        <p style="margin:0 0 8px;">${
+        <p style="margin:0 0 8px;white-space:pre-line;">${
           escapeHtml(wo.workshopReport) ||
           'Pendiente de informe del taller externo.'
         }</p>
@@ -455,9 +530,10 @@ export const printWorkOrderReport = async (
         <tbody>${partsHtml}</tbody>
       </table>
 
+      ${timelineHtml}
       ${photosHtml}
 
-      <div style="margin-top:24px;border-top:1px solid #cbd5e1;padding-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:20px;">
+      <div class="avoid-break" style="margin-top:24px;border-top:1px solid #cbd5e1;padding-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:20px;">
         <div style="border:1px solid #cbd5e1;padding:10px;border-radius:8px;">
           <p style="font-size:11px;font-weight:bold;margin:0 0 6px;">Firma Entrega a Taller Externo (${escapeHtml(
             wo.reportedBy
@@ -490,9 +566,10 @@ export const printPartsDeliveryNote = async (
   amb?: Ambulance,
   ws?: ExternalWorkshop
 ) => {
-  const win = window.open('', '_blank', 'width=800,height=900');
+  const win = window.open('', '_blank', 'width=840,height=920');
   if (!win) return;
   const qrHtml = await getUnitQrHtml(amb);
+  const totalQty = wo.partsUsed.reduce((sum, p) => sum + p.quantity, 0);
 
   const resolvedPartsSig = wo.partsDeliverySignature
     ? await resolveDriveMediaSrc(wo.partsDeliverySignature)
@@ -503,7 +580,7 @@ export const printPartsDeliveryNote = async (
 
   const rowsHtml =
     wo.partsUsed.length > 0
-      ? wo.partsUsed
+      ? `${wo.partsUsed
           .map(
             (p, idx) => `
           <tr>
@@ -517,7 +594,13 @@ export const printPartsDeliveryNote = async (
             } uds.</td>
           </tr>`
           )
-          .join('')
+          .join('')}
+          <tr style="background:#f8fafc;font-weight:800;">
+            <td colspan="3" style="padding:8px;border:1px solid #cbd5e1;text-align:right;">Total piezas entregadas (almacén propio, sin cargo):</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">${escapeHtml(
+              totalQty
+            )} uds.</td>
+          </tr>`
       : `<tr><td colspan="4" style="padding:12px;border:1px solid #cbd5e1;text-align:center;">Sin repuestos registrados en esta orden</td></tr>`;
 
   win.document.write(`
@@ -527,10 +610,15 @@ export const printPartsDeliveryNote = async (
       <meta charset="UTF-8" />
       <title>Albarán Entrega Repuestos - ${escapeHtml(wo.code)}</title>
       <style>
-        body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; padding: 28px; max-width: 780px; margin: 0 auto; }
+        @page { size: A4; margin: 14mm; }
+        body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; padding: 24px; max-width: 790px; margin: 0 auto; }
         .no-print { margin-bottom: 16px; display: flex; justify-content: flex-end; }
         .btn { background: #0f172a; color: #fff; border: none; padding: 8px 16px; border-radius: 8px; font-weight: bold; cursor: pointer; }
-        @media print { .no-print { display: none; } }
+        .avoid-break { break-inside: avoid; page-break-inside: avoid; }
+        @media print {
+          body { padding: 0; max-width: none; }
+          .no-print { display: none; }
+        }
       </style>
     </head>
     <body>
@@ -549,13 +637,14 @@ export const printPartsDeliveryNote = async (
             <div style="font-size:11px;color:#64748b;">Fecha entrega: ${escapeHtml(
               wo.partsDeliveryDate || getLocalDateString()
             )}</div>
+            <div style="font-size:11px;color:#64748b;">Prioridad: ${escapeHtml(wo.priority)}</div>
           </div>
           ${qrHtml}
         </div>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:18px;font-size:12px;">
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;">
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;line-height:1.5;">
           <div style="font-weight:800;color:#475569;margin-bottom:4px;">VEHÍCULO DESTINO</div>
           <div><strong>Unidad:</strong> ${escapeHtml(amb?.code || '')} — ${escapeHtml(
             amb?.plate || ''
@@ -565,12 +654,13 @@ export const printPartsDeliveryNote = async (
           )}</div>
           <div><strong>Km entrada:</strong> ${wo.mileageAtEntry.toLocaleString()} km</div>
         </div>
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;">
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;line-height:1.5;">
           <div style="font-weight:800;color:#475569;margin-bottom:4px;">TALLER EXTERNO RECEPTOR</div>
           <div><strong>Taller:</strong> ${escapeHtml(ws?.name || 'Por asignar')}</div>
           <div><strong>Contacto:</strong> ${escapeHtml(ws?.contactPerson || '—')} (${escapeHtml(
             ws?.phone || '—'
           )})</div>
+          ${ws?.zone ? `<div><strong>Zona:</strong> ${escapeHtml(ws.zone)}</div>` : ''}
           <div><strong>Orden:</strong> ${escapeHtml(wo.title)}</div>
         </div>
       </div>
@@ -581,13 +671,13 @@ export const printPartsDeliveryNote = async (
             <th style="padding:8px;border:1px solid #0f172a;width:45px;">#</th>
             <th style="padding:8px;border:1px solid #0f172a;text-align:left;width:130px;">SKU</th>
             <th style="padding:8px;border:1px solid #0f172a;text-align:left;">Descripción del Repuesto</th>
-            <th style="padding:8px;border:1px solid #0f172a;width:90px;">Cantidad</th>
+            <th style="padding:8px;border:1px solid #0f172a;width:95px;">Cantidad</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:11px;">
+      <div class="avoid-break" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:11px;">
         <div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px;">
           <p style="margin:0 0 6px;font-weight:bold;">Entregado por (Flota):</p>
           <p style="margin:0 0 8px;color:#475569;">${escapeHtml(
@@ -607,6 +697,9 @@ export const printPartsDeliveryNote = async (
           }
         </div>
       </div>
+      <p style="margin-top:16px;font-size:10px;color:#64748b;text-align:center;">
+        El taller externo confirma la recepción del material propiedad de la flota exclusivamente para su montaje en la unidad indicada.
+      </p>
     </body>
     </html>
   `);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ambulance,
   ExternalWorkshop,
@@ -27,6 +27,17 @@ import {
 } from '../utils/aiCopilot';
 import { DeleteWorkOrderOptions } from '../utils/workOrderDeletion';
 import {
+  DEFAULT_WORK_ORDER_FILTERS,
+  WorkOrderFilterState,
+  WorkOrderStatusFilter,
+  buildDisplayWorkOrderTimeline,
+  countActiveWorkOrderFilters,
+  detectWorkOrderReincidence,
+  filterWorkOrders,
+  formatTimelineTimestamp,
+  getWorkOrderSlaStatus,
+} from '../utils/workOrderEnhancements';
+import {
   Plus,
   PackagePlus,
   Camera,
@@ -41,6 +52,13 @@ import {
   AlertTriangle,
   FileCheck2,
   Sparkles,
+  Edit3,
+  RotateCcw,
+  History,
+  Filter,
+  Search,
+  X,
+  CalendarClock,
 } from 'lucide-react';
 
 interface WorkOrdersViewProps {
@@ -59,8 +77,16 @@ interface WorkOrdersViewProps {
     patch: Partial<
       Pick<
         WorkOrder,
+        | 'ambulanceId'
         | 'workshopId'
+        | 'type'
+        | 'priority'
+        | 'title'
+        | 'description'
+        | 'reportedBy'
+        | 'mileageAtEntry'
         | 'entryDate'
+        | 'estimatedExitDate'
         | 'exitDate'
         | 'workshopReport'
         | 'warranty'
@@ -68,12 +94,18 @@ interface WorkOrdersViewProps {
         | 'partsDeliveryDate'
         | 'partsReceivedBy'
       >
-    >
+    >,
+    editSummary?: string
   ) => void;
   onUpdateWorkOrderSignatureAndPhotos: (
     woId: string,
     workshopConformitySignature?: string,
     newPhotoUrl?: string
+  ) => void;
+  onReopenWorkOrder?: (
+    woId: string,
+    targetStatus: 'En taller' | 'Asignada',
+    reason: string
   ) => void;
   onDeleteWorkOrder?: (woId: string, options: DeleteWorkOrderOptions) => void;
 }
@@ -110,20 +142,45 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   onRemovePartFromWorkOrder,
   onUpdateWorkOrderDetails,
   onUpdateWorkOrderSignatureAndPhotos,
+  onReopenWorkOrder,
   onDeleteWorkOrder,
 }) => {
   const [selectedWoId, setSelectedWoId] = useState<string>(
     initialSelectedWoId || workOrders[0]?.id || ''
   );
-  const [filterStatus, setFilterStatus] = useState<string>('Todas');
+  const [filters, setFilters] = useState<WorkOrderFilterState>(
+    DEFAULT_WORK_ORDER_FILTERS
+  );
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   useEffect(() => {
     if (initialSelectedWoId) {
       setSelectedWoId(initialSelectedWoId);
-      setFilterStatus('Todas');
+      setFilters(DEFAULT_WORK_ORDER_FILTERS);
     }
   }, [initialSelectedWoId]);
+
   const [showNewModal, setShowNewModal] = useState(false);
+  const [editingWo, setEditingWo] = useState<{
+    id: string;
+    code: string;
+    ambulanceId: string;
+    workshopId: string;
+    type: WorkOrderType;
+    priority: WorkOrderPriority;
+    title: string;
+    description: string;
+    reportedBy: string;
+    mileageAtEntry: number;
+    entryDate: string;
+    estimatedExitDate: string;
+    warranty: string;
+  } | null>(null);
+  const [reopeningWo, setReopeningWo] = useState<WorkOrder | null>(null);
+  const [reopenTargetStatus, setReopenTargetStatus] = useState<
+    'En taller' | 'Asignada'
+  >('En taller');
+  const [reopenReasonInput, setReopenReasonInput] = useState('');
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
   const [showPartsDeliveryModal, setShowPartsDeliveryModal] = useState(false);
   const [partsReceivedByInput, setPartsReceivedByInput] = useState('');
@@ -186,17 +243,33 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
     description: '',
     reportedBy: 'Carlos Mendoza (Encargado de Vehículos)',
     entryDate: today,
+    estimatedExitDate: '',
     workshopReport: '',
     warranty: '6 meses en reparación',
   });
 
-  const filteredOrders =
-    filterStatus === 'Todas'
-      ? workOrders
-      : workOrders.filter((w) => w.status === filterStatus);
+  const overdueSlaCount = useMemo(
+    () =>
+      workOrders.filter(
+        (w) => getWorkOrderSlaStatus(w, today).state === 'overdue'
+      ).length,
+    [workOrders, today]
+  );
+
+  const activeFilterCount = useMemo(
+    () => countActiveWorkOrderFilters(filters),
+    [filters]
+  );
+
+  const filteredOrders = useMemo(
+    () => filterWorkOrders(workOrders, filters, ambulances, workshops, today),
+    [workOrders, filters, ambulances, workshops, today]
+  );
 
   const selectedWo =
-    workOrders.find((w) => w.id === selectedWoId) || filteredOrders[0];
+    filteredOrders.find((w) => w.id === selectedWoId) ||
+    workOrders.find((w) => w.id === selectedWoId) ||
+    filteredOrders[0];
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,12 +277,81 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
     const amb = ambulances.find((a) => a.id === newWo.ambulanceId);
     onCreateWorkOrder({
       ...newWo,
+      estimatedExitDate: newWo.estimatedExitDate || undefined,
       createdAt: today,
       mileageAtEntry: amb?.mileage || 0,
       partsUsed: [],
     });
     setShowNewModal(false);
-    setNewWo({ ...newWo, title: '', description: '' });
+    setNewWo({ ...newWo, title: '', description: '', estimatedExitDate: '' });
+  };
+
+  const openEditModal = (wo: WorkOrder) => {
+    setEditingWo({
+      id: wo.id,
+      code: wo.code,
+      ambulanceId: wo.ambulanceId,
+      workshopId: wo.workshopId,
+      type: wo.type,
+      priority: wo.priority,
+      title: wo.title,
+      description: wo.description,
+      reportedBy: wo.reportedBy,
+      mileageAtEntry: wo.mileageAtEntry,
+      entryDate: wo.entryDate || wo.createdAt,
+      estimatedExitDate: wo.estimatedExitDate || '',
+      warranty: wo.warranty || '',
+    });
+  };
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingWo || !editingWo.title.trim()) return;
+    const orig = workOrders.find((w) => w.id === editingWo.id);
+    const changes: string[] = [];
+    if (orig) {
+      if (orig.title !== editingWo.title.trim()) changes.push('título');
+      if (orig.description !== editingWo.description.trim()) changes.push('descripción');
+      if (orig.priority !== editingWo.priority) changes.push(`prioridad (${editingWo.priority})`);
+      if (orig.type !== editingWo.type) changes.push(`tipo (${editingWo.type})`);
+      if (orig.ambulanceId !== editingWo.ambulanceId) {
+        const nextAmb = ambulances.find((a) => a.id === editingWo.ambulanceId);
+        changes.push(`unidad (${nextAmb?.code || editingWo.ambulanceId})`);
+      }
+      if (orig.workshopId !== editingWo.workshopId) {
+        const nextWs = workshops.find((w) => w.id === editingWo.workshopId);
+        changes.push(`taller (${nextWs?.name || editingWo.workshopId})`);
+      }
+      if ((orig.estimatedExitDate || '') !== editingWo.estimatedExitDate) {
+        changes.push(
+          editingWo.estimatedExitDate
+            ? `plazo SLA (${editingWo.estimatedExitDate})`
+            : 'plazo SLA eliminado'
+        );
+      }
+      if (orig.mileageAtEntry !== Number(editingWo.mileageAtEntry || 0)) {
+        changes.push(`km (${Number(editingWo.mileageAtEntry || 0).toLocaleString()})`);
+      }
+    }
+
+    onUpdateWorkOrderDetails(
+      editingWo.id,
+      {
+        ambulanceId: editingWo.ambulanceId,
+        workshopId: editingWo.workshopId,
+        type: editingWo.type,
+        priority: editingWo.priority,
+        title: editingWo.title.trim(),
+        description: editingWo.description.trim(),
+        reportedBy: editingWo.reportedBy.trim() || 'Encargado de Flota',
+        mileageAtEntry: Math.max(0, Number(editingWo.mileageAtEntry) || 0),
+        entryDate: editingWo.entryDate,
+        estimatedExitDate: editingWo.estimatedExitDate || undefined,
+        warranty: editingWo.warranty.trim(),
+      },
+      changes.length > 0 ? `Modificado: ${changes.join(', ')}` : 'Datos de la orden actualizados'
+    );
+    setEditingWo(null);
   };
 
   const handleAddPart = (e: React.FormEvent) => {
@@ -235,40 +377,216 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Barra superior de filtros por estado de orden externa */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              'Todas',
-              'Reportada',
-              'Asignada',
-              'En taller',
-              'Reparada',
-              'Cerrada',
-            ] as const
-          ).map((st) => (
+      {/* Barra superior de filtros combinados + buscador + creación */}
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                'Todas',
+                'Reportada',
+                'Asignada',
+                'En taller',
+                'Reparada',
+                'Cerrada',
+              ] as WorkOrderStatusFilter[]
+            ).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, status: st }))}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                  filters.status === st
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+            {overdueSlaCount > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    status:
+                      prev.status === 'Con retraso (SLA)'
+                        ? 'Todas'
+                        : 'Con retraso (SLA)',
+                  }))
+                }
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition flex items-center gap-1.5 border ${
+                  filters.status === 'Con retraso (SLA)'
+                    ? 'bg-rose-600 text-white border-rose-700'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                }`}
+              >
+                <CalendarClock className="w-3.5 h-3.5" />
+                Retraso SLA ({overdueSlaCount})
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              key={st}
-              onClick={() => setFilterStatus(st)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                filterStatus === st
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              type="button"
+              onClick={() => setShowAdvancedFilters((v) => !v)}
+              className={`px-3 py-2 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition ${
+                showAdvancedFilters || activeFilterCount > 0
+                  ? 'bg-blue-50 border-blue-300 text-blue-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              {st}
+              <Filter className="w-3.5 h-3.5" />
+              Filtros
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-black leading-none">
+                  {activeFilterCount}
+                </span>
+              )}
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setShowNewModal(true)}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva Orden de Reparación Externa
+            </button>
+          </div>
         </div>
 
-        <button
-          onClick={() => setShowNewModal(true)}
-          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-2"
-        >
-          <Plus className="w-4 h-4" />
-          Nueva Orden de Reparación Externa
-        </button>
+        {/* Buscador rápido + resumen de resultados */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={filters.query}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, query: e.target.value }))
+              }
+              placeholder="Buscar por código, matrícula, avería, taller o SKU de repuesto..."
+              className="w-full pl-8 pr-8 py-2 rounded-lg border border-slate-300 bg-slate-50/70 focus:bg-white text-xs"
+            />
+            {filters.query && (
+              <button
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, query: '' }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                title="Limpiar búsqueda"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <span className="text-[11px] font-bold text-slate-500">
+            Mostrando <strong className="text-slate-800">{filteredOrders.length}</strong> de{' '}
+            {workOrders.length} órdenes
+          </span>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilters(DEFAULT_WORK_ORDER_FILTERS)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1"
+            >
+              <X className="w-3 h-3" />
+              Limpiar filtros
+            </button>
+          )}
+        </div>
+
+        {/* Panel desplegable de filtros combinados (Taller, Ambulancia, Prioridad, Fechas) */}
+        {showAdvancedFilters && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Taller Externo
+              </label>
+              <select
+                value={filters.workshopId}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, workshopId: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+              >
+                <option value="Todos">Todos los talleres</option>
+                {workshops.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Ambulancia
+              </label>
+              <select
+                value={filters.ambulanceId}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, ambulanceId: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+              >
+                <option value="Todas">Todas las unidades</option>
+                {ambulances.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code} ({a.plate})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Prioridad
+              </label>
+              <select
+                value={filters.priority}
+                onChange={(e) =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    priority: e.target.value as WorkOrderFilterState['priority'],
+                  }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+              >
+                <option value="Todas">Todas</option>
+                <option value="Crítica (Urgente)">Crítica (Urgente)</option>
+                <option value="Alta">Alta</option>
+                <option value="Media">Media</option>
+                <option value="Baja">Baja</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Entrada desde
+              </label>
+              <input
+                type="date"
+                value={filters.dateFrom}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, dateFrom: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Entrada hasta
+              </label>
+              <input
+                type="date"
+                value={filters.dateTo}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, dateTo: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Selector Rápido de Orden en Móvil y Tablet Vertical (< 1024px) */}
@@ -307,13 +625,16 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
             ] as const
           ).map((step, idx, arr) => {
             const count = workOrders.filter((w) => w.status === step.status).length;
-            const active = filterStatus === step.status;
+            const active = filters.status === step.status;
             return (
               <React.Fragment key={step.status}>
                 <button
                   type="button"
                   onClick={() =>
-                    setFilterStatus(active ? 'Todas' : step.status)
+                    setFilters((prev) => ({
+                      ...prev,
+                      status: active ? 'Todas' : step.status,
+                    }))
                   }
                   className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition ${
                     active
@@ -340,8 +661,17 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
         {/* Lista de Órdenes */}
         <div className="lg:col-span-5 space-y-3">
           {filteredOrders.length === 0 ? (
-            <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500">
-              No hay órdenes de reparación externas en este estado.
+            <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500 space-y-2">
+              <p>No hay órdenes de reparación que coincidan con estos filtros.</p>
+              {activeFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilters(DEFAULT_WORK_ORDER_FILTERS)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold text-xs"
+                >
+                  Limpiar todos los filtros
+                </button>
+              )}
             </div>
           ) : (
             filteredOrders.map((wo) => {
@@ -357,6 +687,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                 wo.exitDate || wo.completedAt,
                 wo.status
               );
+              const sla = getWorkOrderSlaStatus(wo, today);
 
               return (
                 <div
@@ -369,16 +700,21 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-extrabold px-2 py-0.5 rounded bg-slate-900 text-white">
                         {wo.code}
                       </span>
                       <span className="text-xs font-bold text-slate-700">
                         {amb?.code} ({amb?.plate})
                       </span>
+                      {wo.reopenedAt && (
+                        <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                          Reabierta
+                        </span>
+                      )}
                     </div>
                     <span
-                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
                         wo.status === 'Cerrada'
                           ? 'bg-emerald-100 text-emerald-800'
                           : wo.status === 'Reparada'
@@ -403,19 +739,37 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     {wo.description}
                   </p>
 
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                    <span
-                      className={`inline-flex items-center gap-1 font-extrabold px-2 py-0.5 rounded-full border ${
-                        downtimeDays >= 10 && wo.status !== 'Cerrada'
-                          ? 'bg-rose-50 text-rose-800 border-rose-200'
-                          : downtimeDays >= 4 && wo.status !== 'Cerrada'
-                          ? 'bg-amber-50 text-amber-800 border-amber-200'
-                          : 'bg-slate-50 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      <Clock className="w-3.5 h-3.5" />
-                      {downtimeDays} {downtimeDays === 1 ? 'día' : 'días'} parado
-                    </span>
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 font-extrabold px-2 py-0.5 rounded-full border ${
+                          downtimeDays >= 10 && wo.status !== 'Cerrada'
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : downtimeDays >= 4 && wo.status !== 'Cerrada'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        {downtimeDays} {downtimeDays === 1 ? 'día' : 'días'} parado
+                      </span>
+                      {sla.state !== 'none' && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                            sla.state === 'overdue'
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : sla.state === 'due_today'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : sla.state === 'completed_late'
+                              ? 'bg-orange-50 text-orange-800 border-orange-200'
+                              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          }`}
+                        >
+                          <CalendarClock className="w-3 h-3" />
+                          {sla.label}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       {wo.photos && wo.photos.length > 0 && (
                         <span className="text-blue-600 font-semibold">
@@ -423,7 +777,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                         </span>
                       )}
                       <span className="font-semibold text-slate-700">
-                        {totalPartsQty} repuestos suministrados
+                        {totalPartsQty} repuestos
                       </span>
                     </div>
                   </div>
@@ -451,6 +805,21 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                   selectedWo.exitDate || selectedWo.completedAt,
                   selectedWo.status
                 );
+                const sla = getWorkOrderSlaStatus(selectedWo, today);
+                const activeWarranties = amb
+                  ? detectActiveWarranties(
+                      amb.id,
+                      amb.mileage,
+                      workOrders.filter((w) => w.id !== selectedWo.id),
+                      workshops
+                    )
+                  : [];
+                const reincidenceMatches = detectWorkOrderReincidence(
+                  selectedWo,
+                  workOrders,
+                  workshops,
+                  today
+                );
 
                 return (
                   <>
@@ -466,6 +835,27 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                           <span className="text-xs font-bold px-2.5 py-1 rounded bg-rose-50 text-rose-700">
                             Prioridad: {selectedWo.priority}
                           </span>
+                          {sla.state !== 'none' && (
+                            <span
+                              className={`text-[11px] font-extrabold px-2.5 py-1 rounded-full border inline-flex items-center gap-1 ${
+                                sla.state === 'overdue'
+                                  ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                  : sla.state === 'due_today'
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : sla.state === 'completed_late'
+                                  ? 'bg-orange-50 text-orange-800 border-orange-200'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              <CalendarClock className="w-3 h-3" />
+                              {sla.label}
+                            </span>
+                          )}
+                          {selectedWo.reopenedAt && (
+                            <span className="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                              Reabierta {selectedWo.reopenedAt}
+                            </span>
+                          )}
                         </div>
                         <h2 className="text-lg font-bold text-slate-900 mt-2">
                           {selectedWo.title}
@@ -526,6 +916,34 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                             Albarán Repuestos ({selectedWo.partsDeliverySignature ? 'Firmado' : 'Firmar / PDF'})
                           </button>
                         )}
+                        {currentRole === 'Encargado' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(selectedWo)}
+                            className="px-3 py-2 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 hover:border-blue-600 text-xs font-semibold flex items-center gap-1.5 transition"
+                            title="Editar datos principales de esta orden"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Editar
+                          </button>
+                        )}
+                        {currentRole === 'Encargado' &&
+                          selectedWo.status === 'Cerrada' &&
+                          onReopenWorkOrder && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReopenTargetStatus('En taller');
+                                setReopenReasonInput('');
+                                setReopeningWo(selectedWo);
+                              }}
+                              className="px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-300 hover:border-amber-600 text-xs font-semibold flex items-center gap-1.5 transition"
+                              title="Reabrir esta orden cerrada por reincidencia o cierre por error"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Reabrir
+                            </button>
+                          )}
                         {currentRole === 'Encargado' && onDeleteWorkOrder && (
                           <button
                             type="button"
@@ -609,7 +1027,100 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Taller Externo Asignado y Fechas Entrada / Salida / Días Parado */}
+                    {/* Aviso de Reapertura si aplica */}
+                    {selectedWo.reopenedAt && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <strong className="font-extrabold">
+                            Orden reabierta el {selectedWo.reopenedAt}:
+                          </strong>{' '}
+                          {selectedWo.reopenReason || 'Reapertura registrada por Encargado'}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Detección de Reincidencias / Garantía Activa en esta Unidad */}
+                    {(activeWarranties.length > 0 || reincidenceMatches.length > 0) && (
+                      <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-300 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                            {activeWarranties.length > 0
+                              ? `Posible Garantía Activa / Reincidencia en ${amb?.code || 'esta unidad'}`
+                              : `Posible Reincidencia en ${amb?.code || 'esta unidad'} (últimos 90 días)`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAiWorkshopDrafter(selectedWo, amb, ws, 'garantia')
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] flex items-center gap-1"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Redactar Reclamación IA
+                          </button>
+                        </div>
+
+                        {activeWarranties.slice(0, 2).map((w) => (
+                          <div
+                            key={`war-${w.workOrder.id}`}
+                            className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-white/80 border border-amber-200 text-[11px]"
+                          >
+                            <span className="text-amber-950">
+                              <strong className="text-emerald-800">Garantía vigente:</strong>{' '}
+                              <strong>{w.workOrder.code}</strong> ({w.baseDate}) en{' '}
+                              <strong>{w.workshop?.name || 'Taller'}</strong> — «{w.workOrder.title}» •{' '}
+                              {w.daysRemaining}d restantes
+                              {w.kmRemaining !== null
+                                ? ` / ${w.kmRemaining.toLocaleString()} km`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedWoId(w.workOrder.id)}
+                              className="text-blue-700 hover:underline font-bold shrink-0"
+                            >
+                              Ver {w.workOrder.code} →
+                            </button>
+                          </div>
+                        ))}
+
+                        {reincidenceMatches
+                          .filter(
+                            (m) =>
+                              !activeWarranties.some(
+                                (w) => w.workOrder.id === m.previousWo.id
+                              )
+                          )
+                          .slice(0, 2)
+                          .map((m) => (
+                            <div
+                              key={`reinc-${m.previousWo.id}`}
+                              className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-white/80 border border-amber-200 text-[11px]"
+                            >
+                              <span className="text-amber-950">
+                                <strong>Intervención previa hace {m.daysAgo}d:</strong>{' '}
+                                <strong>{m.previousWo.code}</strong> en{' '}
+                                <strong>{m.workshopName}</strong>
+                                {m.sameWorkshop ? ' (mismo taller)' : ''} — «
+                                {m.previousWo.title}»
+                                {m.sharedKeywords.length > 0
+                                  ? ` • Coincide: ${m.sharedKeywords.slice(0, 3).join(', ')}`
+                                  : ''}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedWoId(m.previousWo.id)}
+                                className="text-blue-700 hover:underline font-bold shrink-0"
+                              >
+                                Ver {m.previousWo.code} →
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    {/* Taller Externo Asignado y Fechas Entrada / Prevista SLA / Salida / Días Parado */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                       <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2">
                         <span className="text-slate-500 font-bold uppercase block">
@@ -642,19 +1153,19 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       </div>
 
                       <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="text-slate-500 font-bold uppercase">
-                            Control de Estancia y Días Parado
+                            Estancia y Plazo (SLA)
                           </span>
                           <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-extrabold">
                             {downtimeDays} {downtimeDays === 1 ? 'día' : 'días'} parado
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <div>
                             <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                              Fecha Entrada Taller
+                              Entrada Taller
                             </label>
                             <input
                               type="date"
@@ -669,7 +1180,22 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                           </div>
                           <div>
                             <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                              Fecha Salida Taller
+                              Prevista (SLA)
+                            </label>
+                            <input
+                              type="date"
+                              value={selectedWo.estimatedExitDate || ''}
+                              onChange={(e) =>
+                                onUpdateWorkOrderDetails(selectedWo.id, {
+                                  estimatedExitDate: e.target.value || undefined,
+                                })
+                              }
+                              className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-semibold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                              Salida Real
                             </label>
                             <input
                               type="date"
@@ -964,6 +1490,43 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       )}
                     </div>
 
+                    {/* Línea de Tiempo / Historial de Eventos de la Orden */}
+                    {(() => {
+                      const timelineItems = buildDisplayWorkOrderTimeline(selectedWo);
+                      return (
+                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                              <History className="w-4 h-4 text-blue-600" />
+                              Línea de Tiempo / Historial ({timelineItems.length})
+                            </h3>
+                            <span className="text-[11px] text-slate-500">
+                              Trazabilidad automática
+                            </span>
+                          </div>
+                          <ol className="relative border-l-2 border-slate-200 ml-2 space-y-2.5 pl-4">
+                            {[...timelineItems].reverse().map((ev) => (
+                              <li key={ev.id} className="relative text-xs">
+                                <span className="w-2.5 h-2.5 rounded-full bg-blue-600 ring-4 ring-slate-50 absolute -left-[22px] top-1" />
+                                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                  <span className="font-bold text-slate-900">
+                                    {ev.action}
+                                  </span>
+                                  <span className="text-[10px] font-mono font-semibold text-slate-500">
+                                    {formatTimelineTimestamp(ev.at)}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 mt-0.5">
+                                  {ev.detail}{' '}
+                                  <span className="text-slate-400">• {ev.by}</span>
+                                </p>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      );
+                    })()}
+
                     {/* Resumen Operativo sin ningún campo monetario */}
                     <div className="p-4 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-4 text-xs">
                       <div>
@@ -1037,7 +1600,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     {
                       label: 'Frenos',
                       type: 'Correctivo (Avería)' as WorkOrderType,
-                      priority: 'Urgente' as WorkOrderPriority,
+                      priority: 'Crítica (Urgente)' as WorkOrderPriority,
                       title: 'Revisión / sustitución pastillas y discos de freno',
                       description:
                         'Comprobar desgaste de pastillas, discos y nivel de líquido de frenos.',
@@ -1045,14 +1608,14 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     {
                       label: 'Batería / Alternador',
                       type: 'Correctivo (Avería)' as WorkOrderType,
-                      priority: 'Urgente' as WorkOrderPriority,
+                      priority: 'Crítica (Urgente)' as WorkOrderPriority,
                       title: 'Fallo carga batería motor / alternador',
                       description:
                         'Verificar voltaje alternador, batería arranque y relé separador célula.',
                     },
                     {
                       label: 'Neumáticos',
-                      type: 'Neumáticos / Frenos' as WorkOrderType,
+                      type: 'Correctivo (Avería)' as WorkOrderType,
                       priority: 'Alta' as WorkOrderPriority,
                       title: 'Sustitución y equilibrado de neumáticos',
                       description:
@@ -1060,7 +1623,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     },
                     {
                       label: 'A/C Célula',
-                      type: 'Climatización / Célula' as WorkOrderType,
+                      type: 'Correctivo (Avería)' as WorkOrderType,
                       priority: 'Alta' as WorkOrderPriority,
                       title: 'Avería climatización / A/C célula sanitaria',
                       description:
@@ -1068,7 +1631,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     },
                     {
                       label: 'Pre-ITV',
-                      type: 'Pre-ITV / Legal' as WorkOrderType,
+                      type: 'ITV / Pre-ITV' as WorkOrderType,
                       priority: 'Media' as WorkOrderPriority,
                       title: 'Revisión Pre-ITV completa y gases',
                       description:
@@ -1076,7 +1639,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     },
                     {
                       label: 'Chapa / Lunas',
-                      type: 'Carrocería / Lunas' as WorkOrderType,
+                      type: 'Correctivo (Avería)' as WorkOrderType,
                       priority: 'Media' as WorkOrderPriority,
                       title: 'Reparación carrocería / sustitución luna',
                       description:
@@ -1184,7 +1747,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                 );
               })()}
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">
                     Estado Inicial
@@ -1233,6 +1796,19 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     value={newWo.entryDate}
                     onChange={(e) =>
                       setNewWo({ ...newWo, entryDate: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Fecha Prevista Salida (SLA)
+                  </label>
+                  <input
+                    type="date"
+                    value={newWo.estimatedExitDate}
+                    onChange={(e) =>
+                      setNewWo({ ...newWo, estimatedExitDate: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-lg border border-slate-300"
                   />
@@ -1754,6 +2330,359 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Modal Editar Orden de Taller */}
+      {editingWo && (
+        <div
+          onClick={() => setEditingWo(null)}
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto animate-panel-in"
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-blue-400" />
+                <div>
+                  <h3 className="text-sm font-extrabold">
+                    Editar Orden {editingWo.code}
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Los cambios quedarán registrados en la línea de tiempo y auditoría
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingWo(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="p-5 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Ambulancia
+                  </label>
+                  <select
+                    value={editingWo.ambulanceId}
+                    onChange={(e) =>
+                      setEditingWo({ ...editingWo, ambulanceId: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                  >
+                    {ambulances.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} — {a.plate} ({a.brand})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Taller Externo
+                  </label>
+                  <select
+                    value={editingWo.workshopId}
+                    onChange={(e) =>
+                      setEditingWo({ ...editingWo, workshopId: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                  >
+                    {workshops.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.specialty})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Tipo de Orden
+                  </label>
+                  <select
+                    value={editingWo.type}
+                    onChange={(e) =>
+                      setEditingWo({
+                        ...editingWo,
+                        type: e.target.value as WorkOrderType,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="Correctivo (Avería)">Correctivo (Avería)</option>
+                    <option value="Preventivo">Preventivo</option>
+                    <option value="Incidencia / Checklist">Incidencia / Checklist</option>
+                    <option value="ITV / Pre-ITV">ITV / Pre-ITV</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Prioridad
+                  </label>
+                  <select
+                    value={editingWo.priority}
+                    onChange={(e) =>
+                      setEditingWo({
+                        ...editingWo,
+                        priority: e.target.value as WorkOrderPriority,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="Baja">Baja</option>
+                    <option value="Media">Media</option>
+                    <option value="Alta">Alta</option>
+                    <option value="Crítica (Urgente)">Crítica (Urgente)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Motivo de la Reparación *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingWo.title}
+                  onChange={(e) =>
+                    setEditingWo({ ...editingWo, title: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Descripción / Síntomas *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={editingWo.description}
+                  onChange={(e) =>
+                    setEditingWo({ ...editingWo, description: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Km Entrada
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingWo.mileageAtEntry}
+                    onChange={(e) =>
+                      setEditingWo({
+                        ...editingWo,
+                        mileageAtEntry: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Fecha Entrada
+                  </label>
+                  <input
+                    type="date"
+                    value={editingWo.entryDate}
+                    onChange={(e) =>
+                      setEditingWo({ ...editingWo, entryDate: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Prevista (SLA)
+                  </label>
+                  <input
+                    type="date"
+                    value={editingWo.estimatedExitDate}
+                    onChange={(e) =>
+                      setEditingWo({
+                        ...editingWo,
+                        estimatedExitDate: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Reportado por
+                  </label>
+                  <input
+                    type="text"
+                    value={editingWo.reportedBy}
+                    onChange={(e) =>
+                      setEditingWo({ ...editingWo, reportedBy: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Garantía
+                  </label>
+                  <input
+                    type="text"
+                    value={editingWo.warranty}
+                    onChange={(e) =>
+                      setEditingWo({ ...editingWo, warranty: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingWo(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Guardar Cambios
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Reabrir Orden de Taller Cerrada */}
+      {reopeningWo && onReopenWorkOrder && (
+        <div
+          onClick={() => setReopeningWo(null)}
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-amber-200 overflow-hidden animate-panel-in"
+          >
+            <div className="px-5 py-4 bg-amber-600 text-white flex items-center gap-2.5">
+              <RotateCcw className="w-5 h-5 text-amber-100 shrink-0" />
+              <div>
+                <h3 className="text-sm font-extrabold">
+                  Reabrir Orden {reopeningWo.code}
+                </h3>
+                <p className="text-[11px] text-amber-100">
+                  {reopeningWo.title}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <p className="text-slate-700 leading-relaxed">
+                Esta acción volverá a abrir la orden cerrada y limpiará su fecha de
+                salida. Si eliges <strong>En taller</strong>, la ambulancia volverá
+                automáticamente al estado <strong>En taller</strong>.
+              </p>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Estado al reabrir
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['En taller', 'Asignada'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setReopenTargetStatus(st)}
+                      className={`px-3 py-2 rounded-xl border font-bold transition ${
+                        reopenTargetStatus === st
+                          ? 'bg-amber-600 text-white border-amber-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Motivo de la reapertura *
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    'Reincidencia del mismo fallo',
+                    'Reclamación en garantía',
+                    'Cerrada por error',
+                    'Pendiente remate de taller',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setReopenReasonInput(preset)}
+                      className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={reopenReasonInput}
+                  onChange={(e) => setReopenReasonInput(e.target.value)}
+                  placeholder="Indica por qué se reabre esta orden..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setReopeningWo(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onReopenWorkOrder(
+                      reopeningWo.id,
+                      reopenTargetStatus,
+                      reopenReasonInput
+                    );
+                    setReopeningWo(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold flex items-center gap-1.5 shadow-sm"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Confirmar Reapertura
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

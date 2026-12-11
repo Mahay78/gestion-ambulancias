@@ -259,6 +259,14 @@ export interface WorkOrderPartUsed {
   deductedFromStock?: boolean;
 }
 
+export interface WorkOrderTimelineEvent {
+  id: string;
+  at: string; // ISO timestamp o YYYY-MM-DD
+  by: string;
+  action: string;
+  detail: string;
+}
+
 export interface WorkOrder extends SyncMetadata {
   id: string;
   code: string;
@@ -272,6 +280,7 @@ export interface WorkOrder extends SyncMetadata {
   reportedBy: string;
   createdAt: string;
   entryDate: string; // Fecha entrada al taller externo (YYYY-MM-DD)
+  estimatedExitDate?: string; // Fecha prevista de salida / SLA (YYYY-MM-DD)
   exitDate?: string; // Fecha salida del taller externo (YYYY-MM-DD)
   completedAt?: string;
   mileageAtEntry: number;
@@ -286,6 +295,9 @@ export interface WorkOrder extends SyncMetadata {
   partsDeliveryDate?: string;
   partsDeliveredBy?: string;
   partsReceivedBy?: string;
+  timeline?: WorkOrderTimelineEvent[];
+  reopenedAt?: string;
+  reopenReason?: string;
 }
 
 export type PartCategory =
