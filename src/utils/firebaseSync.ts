@@ -36,6 +36,8 @@ import {
   isDriveHardDriveConfigured,
   uploadDataUrlToDriveHardDrive,
 } from './driveMedia';
+import { ManagerProfile } from '../types';
+import { normalizeManagerProfiles } from './managerProfiles';
 
 export const DEFAULT_FIREBASE_CONFIG = {
   projectId: 'gestion-ambulancias-flota',
@@ -1243,4 +1245,99 @@ export const subscribeSharedDriveConfig = (
     }
   );
 };
+
+export const STAFF_PROFILES_DOC_ID = 'staff_profiles';
+
+export const pullSharedManagerProfilesFromFirebase = async (
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; exists?: boolean; profiles?: ManagerProfile[]; error?: string }> => {
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    const snap = await getDoc(doc(db, 'ambufleet_sync', STAFF_PROFILES_DOC_ID));
+    if (!snap.exists()) {
+      return { ok: true, exists: false };
+    }
+    const data = snap.data() as Record<string, unknown>;
+    if (!Array.isArray(data.profiles)) {
+      return { ok: true, exists: false };
+    }
+    return {
+      ok: true,
+      exists: true,
+      profiles: normalizeManagerProfiles(data.profiles),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron leer los perfiles de encargados en Firebase.',
+    };
+  }
+};
+
+export const saveSharedManagerProfilesToFirebase = async (
+  profiles: ManagerProfile[],
+  updatedBy: string,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): Promise<{ ok: boolean; error?: string }> => {
+  try {
+    const { db } = getFirebaseServices(projectId, apiKey);
+    await ensureFirebaseAuthSession(projectId, apiKey);
+    const cleanProfiles = normalizeManagerProfiles(profiles).map((p) => {
+      const base: Record<string, unknown> = {
+        id: p.id,
+        name: p.name,
+        isOwner: Boolean(p.isOwner),
+        active: Boolean(p.active),
+      };
+      if (p.pinHash) base.pinHash = p.pinHash;
+      if (p.updatedAt) base.updatedAt = p.updatedAt;
+      return base;
+    });
+    await setDoc(doc(db, 'ambufleet_sync', STAFF_PROFILES_DOC_ID), {
+      profiles: cleanProfiles,
+      updatedAt: new Date().toISOString(),
+      updatedBy,
+      clientId: LOCAL_CLIENT_ID,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron guardar los perfiles de encargados en Firebase.',
+    };
+  }
+};
+
+export const subscribeSharedManagerProfiles = (
+  onRemoteProfiles: (profiles: ManagerProfile[]) => void,
+  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
+  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
+): (() => void) => {
+  const { db } = getFirebaseServices(projectId, apiKey);
+  const ref = doc(db, 'ambufleet_sync', STAFF_PROFILES_DOC_ID);
+
+  return onSnapshot(
+    ref,
+    (docSnap) => {
+      if (!docSnap.exists()) return;
+      const data = docSnap.data() as Record<string, unknown>;
+      if (Array.isArray(data.profiles)) {
+        onRemoteProfiles(normalizeManagerProfiles(data.profiles));
+      }
+    },
+    () => {
+      // No interrumpir la app si todavía no hay permisos o documento staff_profiles
+    }
+  );
+};
+
 

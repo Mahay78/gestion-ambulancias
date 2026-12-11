@@ -1,5 +1,14 @@
 export type UserRole = 'Encargado' | 'Operador';
 
+export interface ManagerProfile {
+  id: string;
+  name: string;
+  isOwner?: boolean;
+  active: boolean;
+  pinHash?: string;
+  updatedAt?: string;
+}
+
 export type AmbulanceStatus = 'Disponible' | 'En taller' | 'Fuera de servicio';
 export type AmbulanceType = 'SVA (UVI Móvil)' | 'SVB (Soporte Vital Básico)' | 'TNA (Transporte No Asistido)';
 
