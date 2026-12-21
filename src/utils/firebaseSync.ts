@@ -11,7 +11,6 @@ import {
 import {
   Firestore,
   collection,
-  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -39,7 +38,6 @@ import {
 } from './driveMedia';
 import { ManagerProfile } from '../types';
 import { normalizeManagerProfiles } from './managerProfiles';
-import type { PresenceSession } from './presence';
 
 export const DEFAULT_FIREBASE_CONFIG = {
   projectId: 'gestion-ambulancias-flota',
@@ -1439,108 +1437,6 @@ export const subscribeSharedManagerProfiles = (
   );
 };
 
-// --- Presencia en tiempo real del equipo (coste €0 en ambufleet_sync/presence) ---
-export const PRESENCE_DOC_ID = 'presence';
-
-export const publishPresenceHeartbeat = async (
-  session: PresenceSession,
-  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
-  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey,
-  staleClientIdsToPrune: string[] = []
-): Promise<{ ok: boolean }> => {
-  try {
-    if (!isFirebaseStaffAuthenticated(projectId, apiKey)) {
-      return { ok: false };
-    }
-    const { db } = getFirebaseServices(projectId, apiKey);
-    const sessionsPatch: Record<string, unknown> = {
-      [session.clientId]: {
-        clientId: session.clientId,
-        actorLabel: session.actorLabel,
-        role: session.role,
-        email: session.email,
-        deviceType: session.deviceType,
-        activeTab: session.activeTab,
-        lastSeenAt: session.lastSeenAt,
-        online: session.online,
-      },
-    };
-    for (const staleId of staleClientIdsToPrune.slice(0, 10)) {
-      if (staleId && staleId !== session.clientId) {
-        sessionsPatch[staleId] = deleteField();
-      }
-    }
-    await setDoc(
-      doc(db, 'ambufleet_sync', PRESENCE_DOC_ID),
-      {
-        sessions: sessionsPatch,
-        updatedAt: session.lastSeenAt,
-      },
-      { merge: true }
-    );
-    return { ok: true };
-  } catch {
-    return { ok: false };
-  }
-};
-
-export const markPresenceOffline = async (
-  clientId = LOCAL_CLIENT_ID,
-  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
-  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey,
-  removeEntry = false
-): Promise<void> => {
-  try {
-    if (!isFirebaseStaffAuthenticated(projectId, apiKey)) return;
-    const { db } = getFirebaseServices(projectId, apiKey);
-    const nowIso = new Date().toISOString();
-    await setDoc(
-      doc(db, 'ambufleet_sync', PRESENCE_DOC_ID),
-      {
-        sessions: {
-          [clientId]: removeEntry
-            ? deleteField()
-            : {
-                online: false,
-                lastSeenAt: nowIso,
-              },
-        },
-        updatedAt: nowIso,
-      },
-      { merge: true }
-    );
-  } catch {
-    // ignorar en cierre de pestaña o pérdida de red
-  }
-};
-
-export const subscribeTeamPresence = (
-  onSessionsChange: (sessions: Record<string, unknown>) => void,
-  projectId = DEFAULT_FIREBASE_CONFIG.projectId,
-  apiKey = DEFAULT_FIREBASE_CONFIG.apiKey
-): (() => void) => {
-  const { db } = getFirebaseServices(projectId, apiKey);
-  const ref = doc(db, 'ambufleet_sync', PRESENCE_DOC_ID);
-
-  return onSnapshot(
-    ref,
-    (docSnap) => {
-      if (!docSnap.exists()) {
-        onSessionsChange({});
-        return;
-      }
-      const data = docSnap.data() as Record<string, unknown>;
-      const sessions =
-        data.sessions && typeof data.sessions === 'object'
-          ? (data.sessions as Record<string, unknown>)
-          : {};
-      onSessionsChange(sessions);
-    },
-    () => {
-      // No interrumpir la app si todavía no hay permisos
-    }
-  );
-};
 
 
 

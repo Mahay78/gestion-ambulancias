@@ -101,17 +101,7 @@ import {
   pullSharedManagerProfilesFromFirebase,
   saveSharedManagerProfilesToFirebase,
   subscribeSharedManagerProfiles,
-  LOCAL_CLIENT_ID,
-  publishPresenceHeartbeat,
-  markPresenceOffline,
-  subscribeTeamPresence,
 } from './utils/firebaseSync';
-import {
-  PRESENCE_HEARTBEAT_MS,
-  detectDeviceType,
-  getTabDisplayLabel,
-  partitionPresenceSessions,
-} from './utils/presence';
 import {
   formatActorLabel,
   getOwnerManager,
@@ -290,11 +280,6 @@ const SyncDiagnosticsModal = lazy(() =>
     default: m.SyncDiagnosticsModal,
   }))
 );
-const PresenceModal = lazy(() =>
-  import('./components/modals/PresenceModal').then((m) => ({
-    default: m.PresenceModal,
-  }))
-);
 import { PwaUpdateBanner } from './components/modals/PwaUpdateBanner';
 import {
   IncomingUnitAlertBanner,
@@ -391,12 +376,6 @@ export function App() {
     useState<boolean>(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState<boolean>(false);
   const [showAlertCenter, setShowAlertCenter] = useState<boolean>(false);
-  const [showPresenceModal, setShowPresenceModal] = useState<boolean>(false);
-  const [rawPresenceSessions, setRawPresenceSessions] = useState<
-    Record<string, unknown>
-  >({});
-  const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
-  const stalePresenceIdsRef = useRef<string[]>([]);
   const [showAuditLog, setShowAuditLog] = useState<boolean>(false);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
@@ -798,142 +777,6 @@ export function App() {
     cloudConfig.firebaseApiKey,
     isOnline,
     firebaseUserEmail,
-  ]);
-
-  const { online: onlinePresenceSessions, recent: recentPresenceSessions } = useMemo(() => {
-    const res = partitionPresenceSessions(
-      rawPresenceSessions,
-      LOCAL_CLIENT_ID,
-      presenceNowMs
-    );
-    stalePresenceIdsRef.current = res.staleClientIds;
-    return res;
-  }, [rawPresenceSessions, presenceNowMs]);
-
-  const sendPresenceHeartbeatNow = () => {
-    if (!isAuthenticated || !cloudConfig.enabled || !isOnline || !firebaseUserEmail) {
-      return;
-    }
-    const pid =
-      cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
-    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
-    const nowIso = new Date().toISOString();
-    setPresenceNowMs(Date.now());
-    void publishPresenceHeartbeat(
-      {
-        clientId: LOCAL_CLIENT_ID,
-        actorLabel: activeActorLabel,
-        role: currentRole,
-        email: firebaseUserEmail,
-        deviceType: detectDeviceType(),
-        activeTab: getTabDisplayLabel(activeTab),
-        lastSeenAt: nowIso,
-        online: true,
-      },
-      pid,
-      key,
-      stalePresenceIdsRef.current
-    );
-  };
-
-  // Suscripción en tiempo real a presencia del equipo (Quién está conectado)
-  useEffect(() => {
-    if (!isAuthenticated || !cloudConfig.enabled || !isOnline || !firebaseUserEmail) {
-      setRawPresenceSessions({});
-      return;
-    }
-    const pid =
-      cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
-    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
-
-    const unsubPresence = subscribeTeamPresence(
-      (sessions) => {
-        setRawPresenceSessions(sessions);
-        setPresenceNowMs(Date.now());
-      },
-      pid,
-      key
-    );
-
-    const clockTimer = window.setInterval(() => {
-      setPresenceNowMs(Date.now());
-    }, 30_000);
-
-    return () => {
-      unsubPresence();
-      window.clearInterval(clockTimer);
-    };
-  }, [
-    isAuthenticated,
-    cloudConfig.enabled,
-    cloudConfig.firebaseProjectId,
-    cloudConfig.firebaseApiKey,
-    isOnline,
-    firebaseUserEmail,
-  ]);
-
-  // Latido ligero cada 60s (solo con pestaña visible) + actualización al cambiar de pantalla
-  useEffect(() => {
-    if (!isAuthenticated || !cloudConfig.enabled || !isOnline || !firebaseUserEmail) {
-      return;
-    }
-    const pid =
-      cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
-    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
-
-    const emitPulse = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return;
-      }
-      const nowIso = new Date().toISOString();
-      void publishPresenceHeartbeat(
-        {
-          clientId: LOCAL_CLIENT_ID,
-          actorLabel: activeActorLabel,
-          role: currentRole,
-          email: firebaseUserEmail,
-          deviceType: detectDeviceType(),
-          activeTab: getTabDisplayLabel(activeTab),
-          lastSeenAt: nowIso,
-          online: true,
-        },
-        pid,
-        key,
-        stalePresenceIdsRef.current
-      );
-    };
-
-    const initialTimer = window.setTimeout(emitPulse, 900);
-    const heartbeatTimer = window.setInterval(emitPulse, PRESENCE_HEARTBEAT_MS);
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        emitPulse();
-      }
-    };
-    const handlePageHide = () => {
-      void markPresenceOffline(LOCAL_CLIENT_ID, pid, key, false);
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('pagehide', handlePageHide);
-
-    return () => {
-      window.clearTimeout(initialTimer);
-      window.clearInterval(heartbeatTimer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('pagehide', handlePageHide);
-    };
-  }, [
-    isAuthenticated,
-    cloudConfig.enabled,
-    cloudConfig.firebaseProjectId,
-    cloudConfig.firebaseApiKey,
-    isOnline,
-    firebaseUserEmail,
-    activeTab,
-    activeActorLabel,
-    currentRole,
   ]);
 
   // Escuchar partes rápidos enviados desde los móviles de las unidades (por matrícula)
@@ -4808,17 +4651,14 @@ export function App() {
   };
 
   const handleLogout = () => {
-    const pid =
-      cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
-    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
-    void markPresenceOffline(LOCAL_CLIENT_ID, pid, key, true).finally(() => {
-      signOutFirebase(pid, key);
-    });
     setIsAuthenticated(false);
     setPasswordInput('');
     setActiveManagerId(null);
     saveActiveManagerId(null);
-    setRawPresenceSessions({});
+    signOutFirebase(
+      cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
+      cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+    );
     try {
       sessionStorage.removeItem(AUTH_SESSION_KEY);
       localStorage.removeItem(AUTH_SESSION_KEY);
@@ -5235,34 +5075,6 @@ export function App() {
                   {totalAlertsCount}
                 </span>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPresenceNowMs(Date.now());
-                setShowPresenceModal(true);
-              }}
-              title={
-                isOnline && cloudConfig.enabled && firebaseUserEmail
-                  ? `Ver quién está conectado ahora (${onlinePresenceSessions.length} en línea)`
-                  : 'Ver estado de usuarios conectados (requiere Cuenta Flota online)'
-              }
-              className="relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700 transition"
-            >
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  isOnline && cloudConfig.enabled && firebaseUserEmail
-                    ? 'bg-emerald-400 animate-pulse'
-                    : 'bg-slate-500'
-                }`}
-              />
-              <Users className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="text-[11px] font-extrabold text-white">
-                {isOnline && cloudConfig.enabled && firebaseUserEmail
-                  ? onlinePresenceSessions.length
-                  : '—'}
-              </span>
-              <span className="hidden xl:inline text-slate-300">en línea</span>
             </button>
             {/* Selector de Rol / Encargado Activo */}
             <div className="hidden sm:flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-xl px-2.5 h-9 text-xs">
@@ -6228,22 +6040,6 @@ export function App() {
           }}
           onClose={() => setShowAlertCenter(false)}
         />
-      )}
-
-      {showPresenceModal && (
-        <Suspense fallback={null}>
-          <PresenceModal
-            onlineSessions={onlinePresenceSessions}
-            recentSessions={recentPresenceSessions}
-            isOnline={isOnline}
-            cloudEnabled={cloudConfig.enabled}
-            firebaseUserEmail={firebaseUserEmail}
-            nowMs={presenceNowMs}
-            onRefreshPulse={sendPresenceHeartbeatNow}
-            onOpenBackupModal={() => setShowBackupModal(true)}
-            onClose={() => setShowPresenceModal(false)}
-          />
-        </Suspense>
       )}
 
       {showAuditLog && (
