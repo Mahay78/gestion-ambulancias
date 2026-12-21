@@ -160,20 +160,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           {currentRole === 'Encargado' && (
             <div>
               <label className="font-bold text-slate-700 block mb-1.5">
-                PIN de Encargado (4 dígitos)
+                PIN Personal de Encargado (4–6 dígitos)
               </label>
               <input
                 type="password"
                 inputMode="numeric"
-                maxLength={4}
+                maxLength={6}
                 required
                 value={loginPinInput}
                 onChange={(e) =>
-                  onLoginPinChange(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  onLoginPinChange(e.target.value.replace(/\D/g, '').slice(0, 6))
                 }
-                placeholder="••••"
+                placeholder="Tu PIN personal (4–6 dígitos)"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 tracking-widest"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Un mismo correo de empresa + tu PIN personal (Fran, Andrés, Tania o Marie).
+              </p>
             </div>
           )}
 

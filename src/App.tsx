@@ -7,6 +7,7 @@ import {
   ClosedReportRecord,
   ExternalWorkshop,
   FleetChecklist,
+  ManagerProfile,
   PreventiveSchedule,
   SparePart,
   StockMovement,
@@ -86,7 +87,19 @@ import {
   subscribeSharedGeminiApiKey,
   saveSharedDriveConfigToFirebase,
   subscribeSharedDriveConfig,
+  pullSharedManagerProfilesFromFirebase,
+  saveSharedManagerProfilesToFirebase,
+  subscribeSharedManagerProfiles,
 } from './utils/firebaseSync';
+import {
+  formatActorLabel,
+  getOwnerManager,
+  identifyManagerByPin,
+  loadActiveManagerId,
+  loadLocalManagerProfiles,
+  saveActiveManagerId,
+  saveLocalManagerProfiles,
+} from './utils/managerProfiles';
 import { saveGeminiFreeKey } from './utils/aiAssistant';
 const UnitReportView = lazy(() =>
   import('./components/UnitReportView').then((m) => ({
@@ -94,10 +107,7 @@ const UnitReportView = lazy(() =>
   }))
 );
 import { addMonthsLocal, getLocalDateString } from './utils/dateUtils';
-import {
-  verifyLocalAccessPassword,
-  verifyManagerPin,
-} from './utils/security';
+import { verifyLocalAccessPassword } from './utils/security';
 import {
   checkAndNotifyCriticalExpiries,
   showLocalNotification,
@@ -181,6 +191,9 @@ import {
   Volume2,
   VolumeX,
   MoreVertical,
+  Crown,
+  Users,
+  KeyRound,
 } from 'lucide-react';
 const AiAssistantModal = lazy(() =>
   import('./components/AiAssistantModal').then((m) => ({
@@ -218,6 +231,11 @@ import { LoginScreen } from './components/auth/LoginScreen';
 const ManagerPinModal = lazy(() =>
   import('./components/modals/ManagerPinModal').then((m) => ({
     default: m.ManagerPinModal,
+  }))
+);
+const ManagerTeamModal = lazy(() =>
+  import('./components/modals/ManagerTeamModal').then((m) => ({
+    default: m.ManagerTeamModal,
   }))
 );
 const BackupAndSyncModal = lazy(() =>
@@ -271,6 +289,24 @@ export function App() {
   const [currentRole, setCurrentRole] = useState<UserRole>(() =>
     safeLoadFromStorage<UserRole>(`${STORAGE_KEY}_role`, 'Operador')
   );
+  const [managerProfiles, setManagerProfiles] = useState<ManagerProfile[]>(() =>
+    loadLocalManagerProfiles()
+  );
+  const [activeManagerId, setActiveManagerId] = useState<string | null>(() =>
+    loadActiveManagerId()
+  );
+  const activeManager = useMemo(() => {
+    if (currentRole !== 'Encargado') return null;
+    const found = managerProfiles.find(
+      (m) => m.id === activeManagerId && m.active
+    );
+    return found || getOwnerManager(managerProfiles);
+  }, [currentRole, managerProfiles, activeManagerId]);
+  const activeActorLabel = useMemo(
+    () => formatActorLabel(currentRole, activeManager),
+    [currentRole, activeManager]
+  );
+  const [showTeamModal, setShowTeamModal] = useState(false);
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showSyncDiagnostics, setShowSyncDiagnostics] = useState(false);
   const [storageStats, setStorageStats] = useState(() => getStorageUsageStats());
@@ -388,6 +424,15 @@ export function App() {
   );
 
   const logAudit = (action: string, target: string, details?: string) => {
+    const actorTag =
+      currentRole === 'Encargado' && activeManager
+        ? `[${activeManager.name}]`
+        : '';
+    const enrichedDetails = actorTag
+      ? details
+        ? `${actorTag} ${details}`
+        : actorTag
+      : details || '';
     const entry: AuditLogEntry = {
       id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
@@ -395,9 +440,35 @@ export function App() {
       role: currentRole,
       action,
       target,
-      details: details || '',
+      details: enrichedDetails,
     };
     setAuditLogs((prev) => [entry, ...prev].slice(0, 400));
+  };
+
+  const handleSaveManagerProfiles = async (
+    nextProfiles: ManagerProfile[],
+    auditDetail: string
+  ): Promise<{ syncedToCloud: boolean; error?: string }> => {
+    setManagerProfiles(nextProfiles);
+    saveLocalManagerProfiles(nextProfiles);
+    logAudit('Equipo y PINs', activeActorLabel, auditDetail);
+
+    if (cloudConfig.enabled && isOnline) {
+      const pid =
+        cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+      const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+      const res = await saveSharedManagerProfilesToFirebase(
+        nextProfiles,
+        activeActorLabel,
+        pid,
+        key
+      );
+      if (res.ok) {
+        return { syncedToCloud: true };
+      }
+      return { syncedToCloud: false, error: res.error };
+    }
+    return { syncedToCloud: false };
   };
 
   const [closedReports, setClosedReports] = useState<ClosedReportRecord[]>(() =>
@@ -447,6 +518,7 @@ export function App() {
     let unsubscribe: (() => void) | undefined;
     let unsubscribeAiConfig: (() => void) | undefined;
     let unsubscribeDriveConfig: (() => void) | undefined;
+    let unsubscribeStaffProfiles: (() => void) | undefined;
     let cancelled = false;
 
     const startRealtime = async () => {
@@ -474,6 +546,15 @@ export function App() {
             saveDriveSecretToken(remoteDriveCfg.secretToken);
             setDriveSecretToken(remoteDriveCfg.secretToken);
           }
+        },
+        pid,
+        key
+      );
+
+      unsubscribeStaffProfiles = subscribeSharedManagerProfiles(
+        (remoteProfiles) => {
+          setManagerProfiles(remoteProfiles);
+          saveLocalManagerProfiles(remoteProfiles);
         },
         pid,
         key
@@ -575,6 +656,7 @@ export function App() {
       if (unsubscribe) unsubscribe();
       if (unsubscribeAiConfig) unsubscribeAiConfig();
       if (unsubscribeDriveConfig) unsubscribeDriveConfig();
+      if (unsubscribeStaffProfiles) unsubscribeStaffProfiles();
     };
   }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline]);
 
@@ -1615,7 +1697,7 @@ export function App() {
         'Salida a vehículo',
         -safeCur,
         `${amb.code} (${amb.plate}) • Dotación a bordo`,
-        `${currentRole} de Flota`
+        activeActorLabel
       );
       setSpareParts((prev) =>
         prev.map((sp) =>
@@ -1702,7 +1784,7 @@ export function App() {
       'Salida a vehículo',
       -actualToRestock,
       `Dotación a bordo ${amb.code} (${amb.plate})`,
-      `${currentRole} de Flota`
+      activeActorLabel
     );
 
     setSpareParts((prev) =>
@@ -1797,7 +1879,7 @@ export function App() {
         `${amb?.code || ''} (${amb?.plate || ''}) • ${targetWoCode} (${
           ws?.name || 'Taller Externo'
         })`,
-        `${currentRole} de Flota`
+        activeActorLabel
       );
     }
 
@@ -1863,7 +1945,7 @@ export function App() {
           .map((t, i) => `${i + 1}. ${t.title}${t.detail ? ` (${t.detail})` : ''}`)
           .join('\n'),
         reportedBy:
-          firstChecklist?.inspectorName || `${currentRole} de Flota (Pizarra)`,
+          firstChecklist?.inspectorName || `${activeActorLabel} (Pizarra)`,
         createdAt: today,
         entryDate: today,
         mileageAtEntry: amb?.mileage || 0,
@@ -1996,7 +2078,7 @@ export function App() {
       if (chk && chk.workshopStatus !== 'Cerrada / Resuelta') {
         const resolutionText =
           cleanReport || wo.workshopReport?.trim() || `Cerrada vía orden ${wo.code}`;
-        const closedBy = `${currentRole} de Flota`;
+        const closedBy = activeActorLabel;
         setChecklists((prev) =>
           prev.map((c) =>
             c.id === chk.id
@@ -2401,7 +2483,7 @@ export function App() {
       id: `wo-${Date.now()}`,
       code: getNextWorkOrderCode(workOrders),
       timeline: appendWorkOrderTimelineEvent(woData.timeline, {
-        by: woData.reportedBy || `${currentRole} de Flota`,
+        by: woData.reportedBy || activeActorLabel,
         action: 'Orden creada',
         detail: `${woData.status} • ${wsTarget?.name || 'Taller Externo'}${
           woData.estimatedExitDate ? ` • Salida prevista ${woData.estimatedExitDate}` : ''
@@ -2444,7 +2526,7 @@ export function App() {
     if (!chk) return;
     const today = getLocalDateString();
     const nowIso = new Date().toISOString();
-    const closedBy = `${currentRole} de Flota`;
+    const closedBy = activeActorLabel;
 
     setChecklists((prev) =>
       prev.map((c) =>
@@ -2536,7 +2618,7 @@ export function App() {
               timeline:
                 w.status !== status
                   ? appendWorkOrderTimelineEvent(w.timeline, {
-                      by: `${currentRole} de Flota`,
+                      by: activeActorLabel,
                       action: 'Cambio de estado',
                       detail: `${w.status} → ${status}`,
                     })
@@ -2578,7 +2660,7 @@ export function App() {
           if (chk && chk.workshopStatus !== 'Cerrada / Resuelta') {
             const resolutionText =
               wo.workshopReport?.trim() || `Cerrada vía orden ${wo.code}`;
-            const closedBy = `${currentRole} de Flota`;
+            const closedBy = activeActorLabel;
             setChecklists((prev) =>
               prev.map((c) =>
                 c.id === chk.id
@@ -2646,7 +2728,7 @@ export function App() {
       `${amb?.code || ''} (${amb?.plate || ''}) • ${wo.code} (${
         ws?.name || 'Taller Externo'
       })`,
-      `${currentRole} de Flota`
+      activeActorLabel
     );
 
     setSpareParts((prev) =>
@@ -2673,7 +2755,7 @@ export function App() {
                 },
               ],
               timeline: appendWorkOrderTimelineEvent(item.timeline, {
-                by: `${currentRole} de Flota`,
+                by: activeActorLabel,
                 action: 'Repuesto suministrado',
                 detail: `${quantity}× ${part.name} (${part.sku})`,
               }),
@@ -2697,7 +2779,7 @@ export function App() {
         'Ajuste',
         removedEntry.quantity,
         `Devolución desde ${wo.code} (${amb?.code || ''})`,
-        `${currentRole} de Flota`
+        activeActorLabel
       );
       setSpareParts((prev) =>
         prev.map((p) =>
@@ -2718,7 +2800,7 @@ export function App() {
               ...item,
               partsUsed: item.partsUsed.filter((_, idx) => idx !== partIndex),
               timeline: appendWorkOrderTimelineEvent(item.timeline, {
-                by: `${currentRole} de Flota`,
+                by: activeActorLabel,
                 action: 'Repuesto devuelto',
                 detail: `${removedEntry.quantity}× ${removedEntry.partName} (${removedEntry.sku})`,
               }),
@@ -2761,7 +2843,7 @@ export function App() {
             'Ajuste',
             entry.quantity,
             `Devolución por orden eliminada ${targetWo.code} (${amb?.code || ''})`,
-            `${currentRole} de Flota`
+            activeActorLabel
           );
         }
       });
@@ -2845,7 +2927,7 @@ export function App() {
     editSummary?: string
   ) => {
     const existing = activeWorkOrders.find((w) => w.id === woId);
-    const actor = `${currentRole} de Flota`;
+    const actor = activeActorLabel;
 
     setWorkOrders((prev) =>
       prev.map((wo) => {
@@ -2917,7 +2999,7 @@ export function App() {
     const wo = activeWorkOrders.find((w) => w.id === woId);
     if (!wo || wo.status !== 'Cerrada') return;
 
-    const actor = `${currentRole} de Flota`;
+    const actor = activeActorLabel;
     const reopened = buildReopenedWorkOrder(wo, targetStatus, reason, actor);
 
     setWorkOrders((prev) => prev.map((item) => (item.id === woId ? reopened : item)));
@@ -3053,7 +3135,7 @@ export function App() {
         'Ajuste',
         delta,
         `Almacén (${updated.warehouseLocation})`,
-        `${currentRole} de Flota`,
+        activeActorLabel,
         `Edición ficha repuesto (${prevPart.stockQuantity} → ${updated.stockQuantity} uds.)`
       );
     }
@@ -3091,7 +3173,7 @@ export function App() {
       'Ajuste',
       delta,
       `Almacén (${part.warehouseLocation})`,
-      `${currentRole} de Flota`,
+      activeActorLabel,
       notes?.trim() ||
         `Recuento físico inventario (${part.stockQuantity} → ${targetQty} uds.)`
     );
@@ -3131,7 +3213,7 @@ export function App() {
       'Ajuste',
       actualDelta,
       `Almacén (${part.warehouseLocation})`,
-      `${currentRole} de Flota`,
+      activeActorLabel,
       notes || 'Ajuste de inventario en almacén'
     );
     setSpareParts((prev) =>
@@ -3187,7 +3269,7 @@ export function App() {
       'Entrada',
       quantityToAdd,
       `Recepción Proveedor: ${part.supplier}`,
-      `${currentRole} de Flota`
+      activeActorLabel
     );
     setSpareParts((prev) =>
       prev.map((p) =>
@@ -3540,9 +3622,22 @@ export function App() {
     }
 
     if (valid) {
+      let effectiveProfiles = managerProfiles;
+      if (signedInFirebaseEmail && cloudConfig.enabled && isOnline) {
+        const pulled = await pullSharedManagerProfilesFromFirebase(pid, key);
+        if (pulled.ok && pulled.exists && pulled.profiles) {
+          effectiveProfiles = pulled.profiles;
+          setManagerProfiles(pulled.profiles);
+          saveLocalManagerProfiles(pulled.profiles);
+        }
+      }
+
       if (currentRole === 'Encargado') {
-        const pinOk = await verifyManagerPin(loginPinInput);
-        if (!pinOk) {
+        const matchedManager = await identifyManagerByPin(
+          loginPinInput,
+          effectiveProfiles
+        );
+        if (!matchedManager) {
           if (signedInFirebaseEmail) {
             await signOutFirebase(pid, key);
           }
@@ -3553,10 +3648,17 @@ export function App() {
             setAuthFailedAttempts(0);
             setAuthError('Demasiados intentos fallidos. Bloqueado 30 segundos.');
           } else {
-            setAuthError('PIN de Encargado incorrecto (4 dígitos).');
+            setAuthError(
+              'PIN personal de Encargado incorrecto (4–6 dígitos).'
+            );
           }
           return;
         }
+        setActiveManagerId(matchedManager.id);
+        saveActiveManagerId(matchedManager.id);
+      } else {
+        setActiveManagerId(null);
+        saveActiveManagerId(null);
       }
       const modeValue = signedInFirebaseEmail ? 'firebase' : 'local';
       setAuthFailedAttempts(0);
@@ -3591,6 +3693,8 @@ export function App() {
   const handleLogout = () => {
     setIsAuthenticated(false);
     setPasswordInput('');
+    setActiveManagerId(null);
+    saveActiveManagerId(null);
     signOutFirebase(
       cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
       cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
@@ -3987,18 +4091,31 @@ export function App() {
                 </span>
               )}
             </button>
-            {/* Selector de Rol */}
+            {/* Selector de Rol / Encargado Activo */}
             <div className="hidden sm:flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-xl px-2.5 h-9 text-xs">
-              <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              {currentRole === 'Encargado' && activeManager?.isOwner ? (
+                <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              )}
               <select
                 value={currentRole}
                 onChange={(e) => {
-                  const nextRole = e.target.value as UserRole;
+                  const val = e.target.value;
+                  if (val === '__switch_manager__') {
+                    setShowPinModal(true);
+                    return;
+                  }
+                  const nextRole = val as UserRole;
                   if (nextRole === 'Encargado' && currentRole === 'Operador') {
                     setShowPinModal(true);
                     return;
                   }
                   setCurrentRole(nextRole);
+                  if (nextRole === 'Operador') {
+                    setActiveManagerId(null);
+                    saveActiveManagerId(null);
+                  }
                   if (
                     nextRole === 'Operador' &&
                     (activeTab === 'workorders' ||
@@ -4008,17 +4125,42 @@ export function App() {
                     setActiveTab('dashboard');
                   }
                 }}
-                aria-label="Seleccionar rol de usuario"
+                aria-label="Seleccionar rol o encargado activo"
                 className="bg-transparent text-white font-bold text-xs focus:outline-none cursor-pointer"
               >
                 <option value="Encargado" className="text-slate-900">
-                  Encargado
+                  {currentRole === 'Encargado' && activeManager
+                    ? `${activeManager.name}${activeManager.isOwner ? ' (Dueño)' : ''}`
+                    : 'Encargado (PIN)'}
                 </option>
+                {currentRole === 'Encargado' && (
+                  <option value="__switch_manager__" className="text-slate-900">
+                    ↻ Cambiar encargado (PIN)...
+                  </option>
+                )}
                 <option value="Operador" className="text-slate-900">
                   Operador
                 </option>
               </select>
             </div>
+            {currentRole === 'Encargado' && (
+              <button
+                type="button"
+                onClick={() => setShowTeamModal(true)}
+                title="Gestionar equipo de encargados y PINs personales"
+                className="hidden md:flex relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold items-center justify-center gap-1.5 border border-slate-700 transition"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden xl:inline">PINs</span>
+                {activeManager?.isOwner &&
+                  managerProfiles.some((m) => m.active && !m.pinHash) && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-amber-400"
+                      title="Hay encargados pendientes de asignar PIN"
+                    />
+                  )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowSyncDiagnostics(true)}
@@ -4183,22 +4325,40 @@ export function App() {
                       </span>
                     </button>
                     {currentRole === 'Encargado' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowToolsMenu(false);
-                          setShowAuditLog(true);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                          Auditoría
-                        </span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold">
-                          {auditLogs.length}
-                        </span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsMenu(false);
+                            setShowTeamModal(true);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Users className="w-4 h-4 text-amber-400" />
+                            Equipo y PINs
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">
+                            {activeManager?.name || 'Encargado'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsMenu(false);
+                            setShowAuditLog(true);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                            Auditoría
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold">
+                            {auditLogs.length}
+                          </span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -4213,22 +4373,40 @@ export function App() {
                         Ayuda / Guía / RGPD
                       </span>
                     </button>
-                    <div className="sm:hidden pt-1 mt-1 border-t border-slate-800 px-2 py-1.5 flex items-center justify-between">
-                      <span className="text-[11px] text-slate-400">Rol:</span>
+                    <div className="sm:hidden pt-1 mt-1 border-t border-slate-800 px-2 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">Usuario:</span>
                       <select
                         value={currentRole}
                         onChange={(e) => {
-                          const nextRole = e.target.value as UserRole;
+                          const val = e.target.value;
                           setShowToolsMenu(false);
+                          if (val === '__switch_manager__') {
+                            setShowPinModal(true);
+                            return;
+                          }
+                          const nextRole = val as UserRole;
                           if (nextRole === 'Encargado' && currentRole === 'Operador') {
                             setShowPinModal(true);
                             return;
                           }
                           setCurrentRole(nextRole);
+                          if (nextRole === 'Operador') {
+                            setActiveManagerId(null);
+                            saveActiveManagerId(null);
+                          }
                         }}
                         className="bg-slate-800 text-white font-bold text-xs px-2 py-1 rounded-lg border border-slate-700"
                       >
-                        <option value="Encargado">Encargado</option>
+                        <option value="Encargado">
+                          {currentRole === 'Encargado' && activeManager
+                            ? `${activeManager.name}${activeManager.isOwner ? ' (Dueño)' : ''}`
+                            : 'Encargado (PIN)'}
+                        </option>
+                        {currentRole === 'Encargado' && (
+                          <option value="__switch_manager__">
+                            ↻ Cambiar encargado (PIN)...
+                          </option>
+                        )}
                         <option value="Operador">Operador</option>
                       </select>
                     </div>
@@ -4551,6 +4729,7 @@ export function App() {
                 workOrders={activeWorkOrders}
                 spareParts={spareParts}
                 currentRole={currentRole}
+                defaultReporterName={activeActorLabel}
                 initialSelectedWoId={focusedWorkOrderId}
                 onCreateWorkOrder={handleCreateWorkOrder}
                 onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
@@ -4676,11 +4855,28 @@ export function App() {
       {showPinModal && (
         <Suspense fallback={null}>
           <ManagerPinModal
-            onSuccess={() => {
+            managerProfiles={managerProfiles}
+            currentManagerId={activeManager?.id || null}
+            onSuccess={(matchedManager) => {
+              setActiveManagerId(matchedManager.id);
+              saveActiveManagerId(matchedManager.id);
               setCurrentRole('Encargado');
               setShowPinModal(false);
             }}
             onClose={() => setShowPinModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {showTeamModal && currentRole === 'Encargado' && (
+        <Suspense fallback={null}>
+          <ManagerTeamModal
+            managerProfiles={managerProfiles}
+            activeManager={activeManager}
+            cloudSyncEnabled={cloudConfig.enabled}
+            onSaveProfiles={handleSaveManagerProfiles}
+            onSwitchManager={() => setShowPinModal(true)}
+            onClose={() => setShowTeamModal(false)}
           />
         </Suspense>
       )}

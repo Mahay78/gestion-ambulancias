@@ -67,6 +67,7 @@ interface WorkOrdersViewProps {
   workOrders: WorkOrder[];
   spareParts: SparePart[];
   currentRole?: UserRole;
+  defaultReporterName?: string;
   initialSelectedWoId?: string;
   onCreateWorkOrder: (wo: Omit<WorkOrder, 'id' | 'code'>) => void;
   onUpdateWorkOrderStatus: (woId: string, status: WorkOrderStatus) => void;
@@ -135,6 +136,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   workOrders,
   spareParts,
   currentRole = 'Encargado',
+  defaultReporterName = 'Encargado de Flota',
   initialSelectedWoId,
   onCreateWorkOrder,
   onUpdateWorkOrderStatus,
@@ -241,12 +243,16 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
     status: 'Asignada' as WorkOrderStatus,
     title: '',
     description: '',
-    reportedBy: 'Carlos Mendoza (Encargado de Vehículos)',
+    reportedBy: defaultReporterName,
     entryDate: today,
     estimatedExitDate: '',
     workshopReport: '',
     warranty: '6 meses en reparación',
   });
+
+  useEffect(() => {
+    setNewWo((prev) => ({ ...prev, reportedBy: defaultReporterName }));
+  }, [defaultReporterName]);
 
   const overdueSlaCount = useMemo(
     () =>
