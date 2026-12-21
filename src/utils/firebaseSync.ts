@@ -60,6 +60,7 @@ export interface FirebaseFleetPayload {
   spareParts: unknown[];
   stockMovements: unknown[];
   auditLogs?: unknown[];
+  sharedBoard?: unknown[];
 }
 
 export const FLEET_COLLECTION_KEYS = [
@@ -71,6 +72,7 @@ export const FLEET_COLLECTION_KEYS = [
   'spareParts',
   'stockMovements',
   'auditLogs',
+  'sharedBoard',
 ] as const;
 
 export type FleetCollectionKey = (typeof FLEET_COLLECTION_KEYS)[number];
@@ -334,7 +336,9 @@ const externalizeCollectionMedia = async (
   }
   if (
     (!isDriveHardDriveConfigured() && storageUnavailableInSession) ||
-    (collectionKey !== 'checklists' && collectionKey !== 'workOrders')
+    (collectionKey !== 'checklists' &&
+      collectionKey !== 'workOrders' &&
+      collectionKey !== 'sharedBoard')
   ) {
     return items;
   }
@@ -350,6 +354,17 @@ const externalizeCollectionMedia = async (
       if (!rawItem || typeof rawItem !== 'object') return rawItem;
       const item = { ...(rawItem as Record<string, unknown>) };
       const itemId = String(item.id || `item_${Date.now()}`);
+
+      if (isDataImageUrl(item.photoUrl)) {
+        item.photoUrl = await uploadInlineMediaToStorage(
+          collectionKey,
+          itemId,
+          'photo',
+          item.photoUrl,
+          projectId,
+          apiKey
+        );
+      }
 
       if (Array.isArray(item.photos)) {
         item.photos = await Promise.all(

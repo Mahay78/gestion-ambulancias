@@ -361,3 +361,25 @@ export interface AuditLogEntry extends SyncMetadata {
   target: string;
   details: string;
 }
+
+export type SharedBoardCategory =
+  | 'Falta material / Compra'
+  | 'Aviso Flota'
+  | 'Taller / Gestión'
+  | 'General';
+
+export interface SharedBoardNotice extends SyncMetadata {
+  id: string;
+  text: string;
+  category: SharedBoardCategory;
+  urgent: boolean;
+  pinned?: boolean;
+  ambulanceId?: string;
+  photoUrl?: string;
+  createdBy: string;
+  createdAt: string;
+  done: boolean;
+  doneBy?: string;
+  doneAt?: string;
+  resolutionNote?: string;
+}

@@ -9,6 +9,8 @@ import {
   FleetChecklist,
   ManagerProfile,
   PreventiveSchedule,
+  SharedBoardCategory,
+  SharedBoardNotice,
   SparePart,
   StockMovement,
   StockMovementType,
@@ -19,6 +21,11 @@ import {
 } from './types';
 const DashboardView = lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const SharedBoardView = lazy(() =>
+  import('./components/SharedBoardView').then((m) => ({
+    default: m.SharedBoardView,
+  }))
 );
 const FleetView = lazy(() =>
   import('./components/FleetView').then((m) => ({ default: m.FleetView }))
@@ -156,6 +163,13 @@ import {
   buildReopenedWorkOrder,
 } from './utils/workOrderEnhancements';
 import { resolveChecklistItemsInPlace } from './utils/pizarraResolution';
+import {
+  createSharedBoardNotice,
+  partitionAndSortSharedBoard,
+  softDeleteSharedBoardNotice,
+  toggleSharedBoardNoticeDone,
+  toggleSharedBoardNoticePin,
+} from './utils/sharedBoard';
 import { recordAppError } from './utils/errorLogger';
 import {
   hydrateAmbulancesWithFullFleet,
@@ -198,6 +212,7 @@ import {
   Crown,
   Users,
   KeyRound,
+  Megaphone,
 } from 'lucide-react';
 const AiAssistantModal = lazy(() =>
   import('./components/AiAssistantModal').then((m) => ({
@@ -262,6 +277,7 @@ import { MobileBottomNav } from './components/layout/MobileBottomNav';
 type ActiveTab =
   | 'dashboard'
   | 'pizarra'
+  | 'board'
   | 'fleet'
   | 'preventive'
   | 'checklist'
@@ -281,6 +297,7 @@ const ALL_FLEET_COLLECTION_KEYS: FleetCollectionKey[] = [
   'spareParts',
   'stockMovements',
   'auditLogs',
+  'sharedBoard',
 ];
 
 export function App() {
@@ -399,6 +416,7 @@ export function App() {
     spareParts: SparePart[];
     stockMovements: StockMovement[];
     auditLogs?: AuditLogEntry[];
+    sharedBoard?: SharedBoardNotice[];
   } | null>(null);
   const [authFailedAttempts, setAuthFailedAttempts] = useState<number>(0);
   const [authLockUntil, setAuthLockUntil] = useState<number>(0);
@@ -440,6 +458,20 @@ export function App() {
 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
     safeLoadFromStorage<AuditLogEntry[]>(`${STORAGE_KEY}_audit`, [])
+  );
+
+  const [sharedBoard, setSharedBoard] = useState<SharedBoardNotice[]>(() =>
+    safeLoadFromStorage<SharedBoardNotice[]>(`${STORAGE_KEY}_shared_board`, [])
+  );
+
+  const { pending: pendingBoardNotices } = useMemo(
+    () => partitionAndSortSharedBoard(sharedBoard),
+    [sharedBoard]
+  );
+  const sharedBoardPendingCount = pendingBoardNotices.length;
+  const sharedBoardHasUrgent = useMemo(
+    () => pendingBoardNotices.some((n) => n.urgent),
+    [pendingBoardNotices]
   );
 
   const logAudit = (action: string, target: string, details?: string) => {
@@ -650,6 +682,15 @@ export function App() {
                 prev,
                 partial.auditLogs as AuditLogEntry[],
                 dirtyKeysRef.current.has('auditLogs')
+              )
+            );
+          }
+          if (partial.sharedBoard) {
+            setSharedBoard((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.sharedBoard as SharedBoardNotice[],
+                dirtyKeysRef.current.has('sharedBoard')
               )
             );
           }
@@ -1036,6 +1077,7 @@ export function App() {
       spareParts,
       stockMovements,
       auditLogs,
+      sharedBoard,
     };
 
     if (!prevSyncSnapshotRef.current) {
@@ -1067,6 +1109,8 @@ export function App() {
       dirtyKeysRef.current.add('stockMovements');
     if (prevSnap.auditLogs !== auditLogs)
       dirtyKeysRef.current.add('auditLogs');
+    if (prevSnap.sharedBoard !== sharedBoard)
+      dirtyKeysRef.current.add('sharedBoard');
 
     prevSyncSnapshotRef.current = currentSnap;
 
@@ -1143,6 +1187,7 @@ export function App() {
     spareParts,
     stockMovements,
     auditLogs,
+    sharedBoard,
   ]);
 
   // Persistencia automática, control de cuota y snapshot de backup automático (solo tras hidratar IndexedDB)
@@ -1190,6 +1235,13 @@ export function App() {
     safeSaveToStorage(`${STORAGE_KEY}_audit`, auditLogs);
   }, [auditLogs]);
 
+  useEffect(() => {
+    if (!isIdbHydratedRef.current) return;
+    safeSaveToStorage(`${STORAGE_KEY}_shared_board`, sharedBoard, () =>
+      setQuotaAlert(true)
+    );
+  }, [sharedBoard]);
+
   // Debounce de copia automática local para evitar serializaciones síncronas continuas
   useEffect(() => {
     if (!isIdbHydratedRef.current) return;
@@ -1225,17 +1277,27 @@ export function App() {
     let cancelled = false;
     requestPersistentStorage();
     const hydrateFromIdb = async () => {
-      const [idbAmbs, idbWs, idbPrev, idbChk, idbWo, idbParts, idbMovs, idbAudit] =
-        await Promise.all([
-          idbGet<Ambulance[]>(`${STORAGE_KEY}_ambulances`),
-          idbGet<ExternalWorkshop[]>(`${STORAGE_KEY}_workshops`),
-          idbGet<PreventiveSchedule[]>(`${STORAGE_KEY}_preventive`),
-          idbGet<FleetChecklist[]>(`${STORAGE_KEY}_checklists`),
-          idbGet<WorkOrder[]>(`${STORAGE_KEY}_workorders`),
-          idbGet<SparePart[]>(`${STORAGE_KEY}_parts`),
-          idbGet<StockMovement[]>(`${STORAGE_KEY}_movements`),
-          idbGet<AuditLogEntry[]>(`${STORAGE_KEY}_audit`),
-        ]);
+      const [
+        idbAmbs,
+        idbWs,
+        idbPrev,
+        idbChk,
+        idbWo,
+        idbParts,
+        idbMovs,
+        idbAudit,
+        idbBoard,
+      ] = await Promise.all([
+        idbGet<Ambulance[]>(`${STORAGE_KEY}_ambulances`),
+        idbGet<ExternalWorkshop[]>(`${STORAGE_KEY}_workshops`),
+        idbGet<PreventiveSchedule[]>(`${STORAGE_KEY}_preventive`),
+        idbGet<FleetChecklist[]>(`${STORAGE_KEY}_checklists`),
+        idbGet<WorkOrder[]>(`${STORAGE_KEY}_workorders`),
+        idbGet<SparePart[]>(`${STORAGE_KEY}_parts`),
+        idbGet<StockMovement[]>(`${STORAGE_KEY}_movements`),
+        idbGet<AuditLogEntry[]>(`${STORAGE_KEY}_audit`),
+        idbGet<SharedBoardNotice[]>(`${STORAGE_KEY}_shared_board`),
+      ]);
       if (cancelled) return;
       const didHydrateAny =
         (Array.isArray(idbAmbs) && idbAmbs.length > 0) ||
@@ -1245,7 +1307,8 @@ export function App() {
         (Array.isArray(idbWo) && idbWo.length > 0) ||
         (Array.isArray(idbParts) && idbParts.length > 0) ||
         (Array.isArray(idbMovs) && idbMovs.length > 0) ||
-        (Array.isArray(idbAudit) && idbAudit.length > 0);
+        (Array.isArray(idbAudit) && idbAudit.length > 0) ||
+        (Array.isArray(idbBoard) && idbBoard.length > 0);
       if (didHydrateAny) {
         isApplyingRemoteRef.current = true;
       }
@@ -1264,6 +1327,8 @@ export function App() {
         setStockMovements(idbMovs);
       if (Array.isArray(idbAudit) && idbAudit.length > 0)
         setAuditLogs(idbAudit);
+      if (Array.isArray(idbBoard) && idbBoard.length > 0)
+        setSharedBoard(idbBoard);
       isIdbHydratedRef.current = true;
       const stats = await getStorageUsageStatsAsync();
       if (!cancelled) setStorageStats(stats);
@@ -3602,6 +3667,7 @@ export function App() {
         spareParts,
         stockMovements,
         auditLogs,
+        sharedBoard,
       },
       cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
       cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
@@ -3656,6 +3722,8 @@ export function App() {
         setSpareParts(hydrateSpareParts(d.spareParts as SparePart[]));
       if (Array.isArray(d.stockMovements))
         setStockMovements(d.stockMovements as StockMovement[]);
+      if (Array.isArray(d.sharedBoard))
+        setSharedBoard(d.sharedBoard as SharedBoardNotice[]);
       const next = { ...cloudConfig, lastSyncedAt: d.updatedAt || new Date().toISOString() };
       setCloudConfig(next);
       saveCloudSyncConfig(next);
@@ -3733,6 +3801,9 @@ export function App() {
     const remoteAudit = Array.isArray(remote.auditLogs)
       ? (remote.auditLogs as AuditLogEntry[])
       : [];
+    const remoteBoard = Array.isArray(remote.sharedBoard)
+      ? (remote.sharedBoard as SharedBoardNotice[])
+      : [];
 
     const ambMerge = mergeCollectionBidirectionalWithStats(ambulances, remoteAmbs);
     const mergedAmbs = mergePreservingLocalDocFiles(ambMerge.merged, ambulances);
@@ -3749,6 +3820,7 @@ export function App() {
       remoteMovements
     );
     const auditMerge = mergeCollectionBidirectionalWithStats(auditLogs, remoteAudit);
+    const boardMerge = mergeCollectionBidirectionalWithStats(sharedBoard, remoteBoard);
 
     const totalLocalOnly =
       ambMerge.localOnlyAdded +
@@ -3757,7 +3829,8 @@ export function App() {
       chkMerge.localOnlyAdded +
       woMerge.localOnlyAdded +
       partMerge.localOnlyAdded +
-      movMerge.localOnlyAdded;
+      movMerge.localOnlyAdded +
+      boardMerge.localOnlyAdded;
     const totalRemoteOnly =
       ambMerge.remoteOnlyAdded +
       wsMerge.remoteOnlyAdded +
@@ -3765,7 +3838,8 @@ export function App() {
       chkMerge.remoteOnlyAdded +
       woMerge.remoteOnlyAdded +
       partMerge.remoteOnlyAdded +
-      movMerge.remoteOnlyAdded;
+      movMerge.remoteOnlyAdded +
+      boardMerge.remoteOnlyAdded;
     const totalLocalWins =
       ambMerge.localWins +
       wsMerge.localWins +
@@ -3773,7 +3847,8 @@ export function App() {
       chkMerge.localWins +
       woMerge.localWins +
       partMerge.localWins +
-      movMerge.localWins;
+      movMerge.localWins +
+      boardMerge.localWins;
     const totalRemoteWins =
       ambMerge.remoteWins +
       wsMerge.remoteWins +
@@ -3781,7 +3856,8 @@ export function App() {
       chkMerge.remoteWins +
       woMerge.remoteWins +
       partMerge.remoteWins +
-      movMerge.remoteWins;
+      movMerge.remoteWins +
+      boardMerge.remoteWins;
 
     const mergedAuditTrimmed = auditMerge.merged.slice(0, 400);
 
@@ -3797,6 +3873,7 @@ export function App() {
     setSpareParts(partMerge.merged);
     setStockMovements(movMerge.merged);
     setAuditLogs(mergedAuditTrimmed);
+    setSharedBoard(boardMerge.merged);
 
     const nowIso = new Date().toISOString();
     const pushRes = await pushFleetStateToFirebase(
@@ -3811,6 +3888,7 @@ export function App() {
         spareParts: partMerge.merged,
         stockMovements: movMerge.merged,
         auditLogs: mergedAuditTrimmed,
+        sharedBoard: boardMerge.merged,
       },
       pid,
       key
@@ -3842,6 +3920,102 @@ export function App() {
     recordAppError('FirebaseMergePush', err);
     setFirebaseStatusMsg(`⚠️ Datos fusionados en local, pero fallo al subir: ${err}`);
     return { ok: false, error: err };
+  };
+
+  // --- Handlers Tablón Común ---
+  const handleAddSharedBoardNotice = (params: {
+    text: string;
+    category: SharedBoardCategory;
+    urgent: boolean;
+    pinned: boolean;
+    ambulanceId?: string;
+    photoUrl?: string;
+  }) => {
+    const created = createSharedBoardNotice({
+      ...params,
+      createdBy: activeActorLabel,
+    });
+    setSharedBoard((prev) => [created, ...prev]);
+    logAudit(
+      'Nota Tablón Común',
+      params.category,
+      `${params.urgent ? '[URGENTE] ' : ''}${params.text.slice(0, 120)}`
+    );
+
+    if (
+      params.photoUrl &&
+      params.photoUrl.startsWith('data:') &&
+      isDriveHardDriveConfigured()
+    ) {
+      const targetAmb = params.ambulanceId
+        ? ambulances.find((a) => a.id === params.ambulanceId)
+        : undefined;
+      const folder = targetAmb
+        ? `${targetAmb.code} (${targetAmb.plate})`
+        : 'Tablon_Comun';
+      void uploadDataUrlToDriveHardDrive({
+        dataUrl: params.photoUrl,
+        fileName: `Tablon_${getLocalDateString()}_${created.id}.jpg`,
+        subfolder: folder,
+      }).then((resolvedRef) => {
+        if (!isDriveMediaRef(resolvedRef)) return;
+        setSharedBoard((prev) =>
+          prev.map((n) =>
+            n.id === created.id
+              ? stampEntityUpdate({ ...n, photoUrl: resolvedRef })
+              : n
+          )
+        );
+      });
+    }
+  };
+
+  const handleToggleSharedBoardDone = (
+    noticeId: string,
+    done: boolean,
+    resolutionNote?: string
+  ) => {
+    setSharedBoard((prev) =>
+      prev.map((n) =>
+        n.id === noticeId
+          ? toggleSharedBoardNoticeDone(n, done, activeActorLabel, resolutionNote)
+          : n
+      )
+    );
+  };
+
+  const handleToggleSharedBoardPin = (noticeId: string) => {
+    setSharedBoard((prev) =>
+      prev.map((n) => (n.id === noticeId ? toggleSharedBoardNoticePin(n) : n))
+    );
+  };
+
+  const handleDeleteSharedBoardNotice = (noticeId: string) => {
+    setSharedBoard((prev) =>
+      prev.map((n) =>
+        n.id === noticeId ? softDeleteSharedBoardNotice(n) : n
+      )
+    );
+  };
+
+  const handleSendSharedBoardNoticeToPizarra = (
+    ambulanceId: string,
+    notice: SharedBoardNotice
+  ) => {
+    const amb = ambulances.find((a) => a.id === ambulanceId);
+    if (!amb) return;
+    const newTask: BoardTask = {
+      id: `bt-board-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      text: `${notice.urgent ? '[URGENTE] ' : ''}[Tablón · ${notice.category}] ${notice.text}`,
+      done: false,
+      createdAt: getLocalDateString(),
+    };
+    handleUpdateBoardTasks(ambulanceId, [newTask, ...(amb.boardTasks || [])]);
+    logAudit(
+      'Tablón → Pizarra',
+      `${amb.code} (${amb.plate})`,
+      notice.text.slice(0, 120)
+    );
   };
 
   /**
@@ -3931,6 +4105,13 @@ export function App() {
       shortLabel: 'Pizarra',
       icon: <LayoutGrid className="w-4 h-4" />,
       badge: pizarraBadgeCount,
+    },
+    {
+      id: 'board',
+      label: 'Tablón Común',
+      shortLabel: 'Tablón',
+      icon: <Megaphone className="w-4 h-4" />,
+      badge: sharedBoardPendingCount,
     },
     {
       id: 'fleet',
@@ -4492,6 +4673,31 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => {
+                setActiveTab('board');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              title="Abrir Tablón Común (cosas que faltan y avisos para todos)"
+              className={`relative h-9 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                activeTab === 'board'
+                  ? 'bg-indigo-600 text-white border-indigo-500 shadow-xs'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+              }`}
+            >
+              <Megaphone className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-indigo-300" />
+              <span className="hidden md:inline">Tablón</span>
+              {sharedBoardPendingCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
+                    sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-500'
+                  }`}
+                >
+                  {sharedBoardPendingCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowAlertCenter(true)}
               title="Centro único de alertas"
               className="relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700 transition"
@@ -4998,6 +5204,24 @@ export function App() {
           />
         )}
 
+        {activeTab === 'board' && (
+          <SharedBoardView
+            notices={sharedBoard}
+            ambulances={ambulances}
+            activeActorLabel={activeActorLabel}
+            onAddNotice={handleAddSharedBoardNotice}
+            onToggleDone={handleToggleSharedBoardDone}
+            onTogglePin={handleToggleSharedBoardPin}
+            onDeleteNotice={handleDeleteSharedBoardNotice}
+            onSendToPizarra={handleSendSharedBoardNoticeToPizarra}
+            onOpenAmbulance={(ambId) => {
+              setQrSelectedAmbId(ambId);
+              setActiveTab('pizarra');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
         {(activeTab === 'fleet' || activeTab === 'preventive') && (
           <div className="space-y-4">
             {currentRole === 'Encargado' && (
@@ -5234,6 +5458,7 @@ export function App() {
               setStockMovements([]);
               setClosedReports([]);
               setAuditLogs([]);
+              setSharedBoard([]);
               safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
               if (cloudConfig.enabled && isOnline) {
                 const pid =
@@ -5254,6 +5479,7 @@ export function App() {
                     spareParts: [],
                     stockMovements: [],
                     auditLogs: [],
+                    sharedBoard: [],
                   },
                   pid,
                   key
