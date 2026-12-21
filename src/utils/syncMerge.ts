@@ -80,6 +80,42 @@ export const compactTombstones = <T extends SyncableRecord>(
 };
 
 /**
+ * Marca un registro como eliminado con tombstone (`deletedAt` + `updatedAt`)
+ * para que el borrado se sincronice entre dispositivos sin resucitar en fusiones,
+ * y compacta tombstones antiguos (> 30 días).
+ */
+export const softDeleteById = <T extends SyncableRecord>(
+  items: T[],
+  id: string,
+  nowIso = new Date().toISOString(),
+  maxAgeDays = 30
+): T[] =>
+  compactTombstones(
+    items.map((item) =>
+      item.id === id ? { ...item, deletedAt: nowIso, updatedAt: nowIso } : item
+    ),
+    maxAgeDays,
+    Date.parse(nowIso) || Date.now()
+  );
+
+/**
+ * Marca múltiples registros como eliminados con tombstone (`deletedAt` + `updatedAt`).
+ */
+export const softDeleteWhere = <T extends SyncableRecord>(
+  items: T[],
+  predicate: (item: T) => boolean,
+  nowIso = new Date().toISOString(),
+  maxAgeDays = 30
+): T[] =>
+  compactTombstones(
+    items.map((item) =>
+      predicate(item) ? { ...item, deletedAt: nowIso, updatedAt: nowIso } : item
+    ),
+    maxAgeDays,
+    Date.parse(nowIso) || Date.now()
+  );
+
+/**
  * Fusiona una colección remota con cambios locales pendientes por `id`.
  * - Si no hay cambios locales pendientes, adopta la colección remota.
  * - Si hay cambios locales pendientes, aplica Last-Write-Wins por `updatedAt`/`deletedAt`

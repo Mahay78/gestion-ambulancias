@@ -32,6 +32,30 @@ function isValidEmailAddress(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email || '').trim());
 }
 
+function isFileInsideFolder(file, rootFolder) {
+  var rootId = rootFolder.getId();
+  var queue = [];
+  var parents = file.getParents();
+  while (parents.hasNext()) {
+    queue.push(parents.next());
+  }
+  var visited = {};
+  var steps = 0;
+  while (queue.length > 0 && steps < 25) {
+    steps++;
+    var folder = queue.shift();
+    var fid = folder.getId();
+    if (fid === rootId) return true;
+    if (visited[fid]) continue;
+    visited[fid] = true;
+    var up = folder.getParents();
+    while (up.hasNext()) {
+      queue.push(up.next());
+    }
+  }
+  return false;
+}
+
 function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
@@ -102,6 +126,11 @@ function doPost(e) {
         ).setMimeType(ContentService.MimeType.JSON);
       }
       var targetFile = DriveApp.getFileById(cleanFileId);
+      if (!isFileInsideFolder(targetFile, rootFolder)) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: false, error: 'Acceso denegado: el archivo no pertenece a la carpeta Ambu-lzflota.' })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
       var fileSize = targetFile.getSize();
       if (fileSize > 6 * 1024 * 1024) {
         return ContentService.createTextOutput(

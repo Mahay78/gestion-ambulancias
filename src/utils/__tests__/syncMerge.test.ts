@@ -4,6 +4,8 @@ import {
   filterActiveItems,
   mergeCollectionBidirectionalWithStats,
   mergeCollectionById,
+  softDeleteById,
+  softDeleteWhere,
   stampEntityUpdate,
 } from '../syncMerge';
 
@@ -87,5 +89,25 @@ describe('syncMerge LWW and tombstones', () => {
     expect(res.remoteOnlyAdded).toBe(1);
     expect(res.localWins).toBe(1);
     expect(res.remoteWins).toBe(1);
+  });
+
+  it('softDeleteById and softDeleteWhere prevent deleted items from resurrecting during bidirectional merge', () => {
+    const remote = [
+      { id: 'p-1', ambId: 'a-1', name: 'Filtro', updatedAt: '2026-12-20T10:00:00.000Z' },
+      { id: 'p-2', ambId: 'a-1', name: 'Bujía', updatedAt: '2026-12-20T10:00:00.000Z' },
+      { id: 'p-3', ambId: 'a-2', name: 'Faro', updatedAt: '2026-12-20T10:00:00.000Z' },
+    ];
+
+    const deletedOne = softDeleteById(remote, 'p-1', '2026-12-21T10:00:00.000Z');
+    const mergedOne = mergeCollectionBidirectionalWithStats(deletedOne, remote);
+    expect(filterActiveItems(mergedOne.merged).map((x) => x.id)).toEqual(['p-2', 'p-3']);
+
+    const deletedByAmb = softDeleteWhere(
+      remote,
+      (item) => item.ambId === 'a-1',
+      '2026-12-21T11:00:00.000Z'
+    );
+    const mergedMany = mergeCollectionBidirectionalWithStats(deletedByAmb, remote);
+    expect(filterActiveItems(mergedMany.merged).map((x) => x.id)).toEqual(['p-3']);
   });
 });

@@ -164,6 +164,9 @@ import {
   mergeCollectionBidirectionalWithStats,
   mergeCollectionById,
   filterActiveItems,
+  compactTombstones,
+  softDeleteById,
+  softDeleteWhere,
   stampEntityUpdate,
 } from './utils/syncMerge';
 import {
@@ -459,17 +462,33 @@ export function App() {
       safeLoadFromStorage(`${STORAGE_KEY}_ambulances`, [])
     )
   );
+  const activeAmbulances = useMemo(
+    () => filterActiveItems(ambulances),
+    [ambulances]
+  );
 
   const [workshops, setWorkshops] = useState<ExternalWorkshop[]>(() =>
     safeLoadFromStorage(`${STORAGE_KEY}_workshops`, [])
+  );
+  const activeWorkshops = useMemo(
+    () => filterActiveItems(workshops),
+    [workshops]
   );
 
   const [preventiveSchedules, setPreventiveSchedules] = useState<
     PreventiveSchedule[]
   >(() => safeLoadFromStorage(`${STORAGE_KEY}_preventive`, []));
+  const activePreventiveSchedules = useMemo(
+    () => filterActiveItems(preventiveSchedules),
+    [preventiveSchedules]
+  );
 
   const [checklists, setChecklists] = useState<FleetChecklist[]>(() =>
     safeLoadFromStorage(`${STORAGE_KEY}_checklists`, [])
+  );
+  const activeChecklists = useMemo(
+    () => filterActiveItems(checklists),
+    [checklists]
   );
 
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>(() =>
@@ -483,6 +502,10 @@ export function App() {
 
   const [spareParts, setSpareParts] = useState<SparePart[]>(() =>
     hydrateSpareParts(safeLoadFromStorage(`${STORAGE_KEY}_parts`, []))
+  );
+  const activeSpareParts = useMemo(
+    () => filterActiveItems(spareParts),
+    [spareParts]
   );
 
   const [stockMovements, setStockMovements] = useState<StockMovement[]>(() =>
@@ -596,9 +619,9 @@ export function App() {
   useEffect(() => {
     if (!isAuthenticated) return;
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      checkAndNotifyCriticalExpiries(ambulances, false);
+      checkAndNotifyCriticalExpiries(activeAmbulances, false);
     }
-  }, [isAuthenticated, ambulances]);
+  }, [isAuthenticated, activeAmbulances]);
 
   // Suscripción en tiempo real a Firestore (onSnapshot)
   useEffect(() => {
@@ -1235,7 +1258,7 @@ export function App() {
     const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
     const timer = window.setTimeout(() => {
       publishPublicPlates(
-        ambulances.map((a) => ({
+        activeAmbulances.map((a) => ({
           id: a.id,
           code: a.code,
           plate: a.plate,
@@ -1248,7 +1271,7 @@ export function App() {
       );
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline, ambulances]);
+  }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline, activeAmbulances]);
 
   // Mantener refs sincronizadas para closures de suscripciones en tiempo real
   useEffect(() => {
@@ -1458,6 +1481,9 @@ export function App() {
           workOrders,
           spareParts,
           stockMovements,
+          auditLogs,
+          sharedBoard,
+          dismissedAlerts,
         },
         'Copia automática tras cambio de datos'
       );
@@ -1473,6 +1499,9 @@ export function App() {
     workOrders,
     spareParts,
     stockMovements,
+    auditLogs,
+    sharedBoard,
+    dismissedAlerts,
   ]);
 
   // Solicitar almacenamiento persistente e hidratar desde IndexedDB (alta capacidad > 5 MB)
@@ -1677,14 +1706,21 @@ export function App() {
 
   const handleDeleteAmbulance = (id: string) => {
     const target = ambulances.find((a) => a.id === id);
+    const nowIso = new Date().toISOString();
     logAudit(
       'Baja de unidad',
       target ? `${target.code} (${target.plate})` : id
     );
-    setAmbulances((prev) => prev.filter((a) => a.id !== id));
-    setPreventiveSchedules((prev) => prev.filter((p) => p.ambulanceId !== id));
-    setChecklists((prev) => prev.filter((c) => c.ambulanceId !== id));
-    setWorkOrders((prev) => prev.filter((w) => w.ambulanceId !== id));
+    setAmbulances((prev) => softDeleteById(prev, id, nowIso));
+    setPreventiveSchedules((prev) =>
+      softDeleteWhere(prev, (p) => p.ambulanceId === id, nowIso)
+    );
+    setChecklists((prev) =>
+      softDeleteWhere(prev, (c) => c.ambulanceId === id, nowIso)
+    );
+    setWorkOrders((prev) =>
+      softDeleteWhere(prev, (w) => w.ambulanceId === id, nowIso)
+    );
   };
 
   const handleUpdateAmbulance = (
@@ -2558,7 +2594,7 @@ export function App() {
   };
 
   const handleDeleteSchedule = (scheduleId: string) => {
-    setPreventiveSchedules((prev) => prev.filter((s) => s.id !== scheduleId));
+    setPreventiveSchedules((prev) => softDeleteById(prev, scheduleId));
   };
 
   const handleCompletePreventive = (scheduleId: string) => {
@@ -2767,7 +2803,7 @@ export function App() {
   };
 
   const handleDeleteWorkshop = (id: string) => {
-    setWorkshops((prev) => prev.filter((w) => w.id !== id));
+    setWorkshops((prev) => softDeleteById(prev, id));
   };
 
   // --- Handlers Órdenes de Reparación Externas ---
@@ -3600,7 +3636,7 @@ export function App() {
   const handleDeleteSparePart = (partId: string) => {
     const part = spareParts.find((p) => p.id === partId);
     if (!part) return;
-    setSpareParts((prev) => prev.filter((p) => p.id !== partId));
+    setSpareParts((prev) => softDeleteById(prev, partId));
     logAudit(
       'Baja repuesto',
       `${part.sku} • ${part.name}`,
@@ -3706,7 +3742,10 @@ export function App() {
     setSpareParts((prev) =>
       prev.map((p) =>
         p.id === partId
-          ? { ...p, stockQuantity: Math.max(0, p.stockQuantity + delta) }
+          ? stampEntityUpdate({
+              ...p,
+              stockQuantity: Math.max(0, p.stockQuantity + delta),
+            })
           : p
       )
     );
@@ -3725,7 +3764,10 @@ export function App() {
     setSpareParts((prev) =>
       prev.map((p) =>
         p.id === partId
-          ? { ...p, stockQuantity: p.stockQuantity + quantityToAdd }
+          ? stampEntityUpdate({
+              ...p,
+              stockQuantity: p.stockQuantity + quantityToAdd,
+            })
           : p
       )
     );
@@ -3733,7 +3775,7 @@ export function App() {
 
   const handleDownloadJsonBackup = () => {
     const payload = {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       ambulances,
       workshops,
@@ -3742,6 +3784,9 @@ export function App() {
       workOrders,
       spareParts,
       stockMovements,
+      auditLogs,
+      sharedBoard,
+      dismissedAlerts,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -3757,7 +3802,8 @@ export function App() {
   };
 
   const handleImportJsonBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -3789,6 +3835,9 @@ export function App() {
             workOrders,
             spareParts,
             stockMovements,
+            auditLogs,
+            sharedBoard,
+            dismissedAlerts,
           },
           'Pre-importación manual JSON'
         );
@@ -3814,6 +3863,15 @@ export function App() {
         const nextMovements = Array.isArray(data.stockMovements)
           ? (data.stockMovements as StockMovement[])
           : null;
+        const nextAuditLogs = Array.isArray(data.auditLogs)
+          ? (data.auditLogs as AuditLogEntry[])
+          : null;
+        const nextSharedBoard = Array.isArray(data.sharedBoard)
+          ? (data.sharedBoard as SharedBoardNotice[])
+          : null;
+        const nextDismissedAlerts = Array.isArray(data.dismissedAlerts)
+          ? (data.dismissedAlerts as DismissedAlertRecord[])
+          : null;
 
         if (nextAmbulances) setAmbulances(nextAmbulances);
         if (nextWorkshops) setWorkshops(nextWorkshops);
@@ -3822,9 +3880,14 @@ export function App() {
         if (nextWorkOrders) setWorkOrders(nextWorkOrders);
         if (nextSpareParts) setSpareParts(nextSpareParts);
         if (nextMovements) setStockMovements(nextMovements);
+        if (nextAuditLogs) setAuditLogs(nextAuditLogs);
+        if (nextSharedBoard) setSharedBoard(nextSharedBoard);
+        if (nextDismissedAlerts) setDismissedAlerts(nextDismissedAlerts);
         setShowBackupModal(false);
       } catch {
         alert('El archivo seleccionado no es una copia de seguridad válida.');
+      } finally {
+        inputEl.value = '';
       }
     };
     reader.readAsText(file);
@@ -3839,6 +3902,9 @@ export function App() {
       workOrders?: WorkOrder[];
       spareParts?: SparePart[];
       stockMovements?: StockMovement[];
+      auditLogs?: AuditLogEntry[];
+      sharedBoard?: SharedBoardNotice[];
+      dismissedAlerts?: DismissedAlertRecord[];
     }>();
     if (!snap || !snap.payload) {
       alert('No se encontró ninguna copia automática en este dispositivo.');
@@ -3856,6 +3922,10 @@ export function App() {
     if (payload.spareParts)
       setSpareParts(hydrateSpareParts(payload.spareParts));
     if (payload.stockMovements) setStockMovements(payload.stockMovements);
+    if (Array.isArray(payload.auditLogs)) setAuditLogs(payload.auditLogs);
+    if (Array.isArray(payload.sharedBoard)) setSharedBoard(payload.sharedBoard);
+    if (Array.isArray(payload.dismissedAlerts))
+      setDismissedAlerts(payload.dismissedAlerts);
     setShowBackupModal(false);
   };
 
@@ -3931,6 +4001,8 @@ export function App() {
         setSpareParts(hydrateSpareParts(d.spareParts as SparePart[]));
       if (Array.isArray(d.stockMovements))
         setStockMovements(d.stockMovements as StockMovement[]);
+      if (Array.isArray(d.auditLogs))
+        setAuditLogs(d.auditLogs as AuditLogEntry[]);
       if (Array.isArray(d.sharedBoard))
         setSharedBoard(d.sharedBoard as SharedBoardNotice[]);
       if (Array.isArray(d.dismissedAlerts))
@@ -4048,7 +4120,8 @@ export function App() {
       woMerge.localOnlyAdded +
       partMerge.localOnlyAdded +
       movMerge.localOnlyAdded +
-      boardMerge.localOnlyAdded;
+      boardMerge.localOnlyAdded +
+      dismissedAlertsMerge.localOnlyAdded;
     const totalRemoteOnly =
       ambMerge.remoteOnlyAdded +
       wsMerge.remoteOnlyAdded +
@@ -4057,7 +4130,8 @@ export function App() {
       woMerge.remoteOnlyAdded +
       partMerge.remoteOnlyAdded +
       movMerge.remoteOnlyAdded +
-      boardMerge.remoteOnlyAdded;
+      boardMerge.remoteOnlyAdded +
+      dismissedAlertsMerge.remoteOnlyAdded;
     const totalLocalWins =
       ambMerge.localWins +
       wsMerge.localWins +
@@ -4066,7 +4140,8 @@ export function App() {
       woMerge.localWins +
       partMerge.localWins +
       movMerge.localWins +
-      boardMerge.localWins;
+      boardMerge.localWins +
+      dismissedAlertsMerge.localWins;
     const totalRemoteWins =
       ambMerge.remoteWins +
       wsMerge.remoteWins +
@@ -4075,7 +4150,8 @@ export function App() {
       woMerge.remoteWins +
       partMerge.remoteWins +
       movMerge.remoteWins +
-      boardMerge.remoteWins;
+      boardMerge.remoteWins +
+      dismissedAlertsMerge.remoteWins;
 
     const mergedAuditTrimmed = auditMerge.merged.slice(0, 400);
 
@@ -4274,8 +4350,11 @@ export function App() {
   };
 
   const handleDeleteSharedBoardNotice = (noticeId: string) => {
-    const nextBoard = sharedBoard.map((n) =>
-      n.id === noticeId ? softDeleteSharedBoardNotice(n) : n
+    const nextBoard = compactTombstones(
+      sharedBoard.map((n) =>
+        n.id === noticeId ? softDeleteSharedBoardNotice(n) : n
+      ),
+      30
     );
     setSharedBoard(nextBoard);
     pushSharedBoardImmediately(nextBoard);
@@ -4481,12 +4560,12 @@ export function App() {
     const todayStr = getLocalDateString();
     let totalTodos = 0;
     let criticalUnits = 0;
-    for (const amb of ambulances) {
+    for (const amb of activeAmbulances) {
       const autoTodos = collectUnitTodos(
         amb,
         activeWorkOrders,
-        checklists,
-        preventiveSchedules,
+        activeChecklists,
+        activePreventiveSchedules,
         todayStr
       );
       const manualCount = (amb.boardTasks || []).filter((t) => !t.done).length;
@@ -4496,26 +4575,31 @@ export function App() {
       }
     }
     return { pizarraBadgeCount: totalTodos, criticalUnitsCount: criticalUnits };
-  }, [ambulances, activeWorkOrders, checklists, preventiveSchedules]);
+  }, [
+    activeAmbulances,
+    activeWorkOrders,
+    activeChecklists,
+    activePreventiveSchedules,
+  ]);
 
   const totalAlertsCount = useMemo(
     () =>
       filterActiveUnifiedAlerts(
         buildUnifiedAlerts({
-          ambulances,
-          preventiveSchedules,
-          spareParts,
+          ambulances: activeAmbulances,
+          preventiveSchedules: activePreventiveSchedules,
+          spareParts: activeSpareParts,
           workOrders: activeWorkOrders,
-          workshops,
+          workshops: activeWorkshops,
         }),
         dismissedAlerts
       ).length,
     [
-      ambulances,
-      preventiveSchedules,
-      spareParts,
+      activeAmbulances,
+      activePreventiveSchedules,
+      activeSpareParts,
       activeWorkOrders,
-      workshops,
+      activeWorkshops,
       dismissedAlerts,
     ]
   );
@@ -4526,8 +4610,8 @@ export function App() {
   );
 
   const lowStockCount = useMemo(
-    () => spareParts.filter((p) => p.stockQuantity <= p.minStockAlert).length,
-    [spareParts]
+    () => activeSpareParts.filter((p) => p.stockQuantity <= p.minStockAlert).length,
+    [activeSpareParts]
   );
 
   const allNavItems: {
@@ -5589,11 +5673,11 @@ export function App() {
         >
         {activeTab === 'dashboard' && (
           <DashboardView
-            ambulances={ambulances}
-            preventiveSchedules={preventiveSchedules}
-            checklists={checklists}
+            ambulances={activeAmbulances}
+            preventiveSchedules={activePreventiveSchedules}
+            checklists={activeChecklists}
             workOrders={activeWorkOrders}
-            spareParts={spareParts}
+            spareParts={activeSpareParts}
             onNavigate={setActiveTab}
             onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
             onCloseChecklistReport={handleCloseChecklistReport}
@@ -5603,12 +5687,12 @@ export function App() {
 
         {activeTab === 'pizarra' && (
           <PizarraView
-            ambulances={ambulances}
+            ambulances={activeAmbulances}
             workOrders={activeWorkOrders}
-            checklists={checklists}
-            preventiveSchedules={preventiveSchedules}
-            workshops={workshops}
-            spareParts={spareParts}
+            checklists={activeChecklists}
+            preventiveSchedules={activePreventiveSchedules}
+            workshops={activeWorkshops}
+            spareParts={activeSpareParts}
             initialSelectedAmbulanceId={qrSelectedAmbId}
             onNavigateToUnitTab={(tab, ambId) => {
               setQrSelectedAmbId(ambId);
@@ -5656,7 +5740,7 @@ export function App() {
             currentRole={currentRole}
             onSubmitQuickInspection={(checklistData) => {
               handleSubmitChecklist(checklistData, false, {});
-              const ambTarget = ambulances.find(
+              const ambTarget = activeAmbulances.find(
                 (a) => a.id === checklistData.ambulanceId
               );
               const faultCount = checklistData.items.filter(
@@ -5677,7 +5761,7 @@ export function App() {
         {activeTab === 'board' && (
           <SharedBoardView
             notices={sharedBoard}
-            ambulances={ambulances}
+            ambulances={activeAmbulances}
             activeActorLabel={activeActorLabel}
             isOnline={isOnline}
             firebaseUserEmail={firebaseUserEmail}
@@ -5715,7 +5799,7 @@ export function App() {
                   }`}
                 >
                   <Truck className="w-4 h-4" />
-                  Vehículos y Documentación ({ambulances.length})
+                  Vehículos y Documentación ({activeAmbulances.length})
                 </button>
                 <button
                   type="button"
@@ -5737,8 +5821,8 @@ export function App() {
 
             {fleetSubTab === 'preventive' || activeTab === 'preventive' ? (
               <PreventiveView
-                ambulances={ambulances}
-                schedules={preventiveSchedules}
+                ambulances={activeAmbulances}
+                schedules={activePreventiveSchedules}
                 onAddSchedule={handleAddSchedule}
                 onAddSchedulesBulk={handleAddSchedulesBulk}
                 onUpdateSchedule={handleUpdateSchedule}
@@ -5751,13 +5835,13 @@ export function App() {
               />
             ) : (
               <FleetView
-                ambulances={ambulances}
-                spareParts={spareParts}
+                ambulances={activeAmbulances}
+                spareParts={activeSpareParts}
                 workOrders={activeWorkOrders}
-                checklists={checklists}
-                preventiveSchedules={preventiveSchedules}
+                checklists={activeChecklists}
+                preventiveSchedules={activePreventiveSchedules}
                 stockMovements={stockMovements}
-                workshops={workshops}
+                workshops={activeWorkshops}
                 initialSelectedAmbulanceId={qrSelectedAmbId}
                 onAddAmbulance={handleAddAmbulance}
                 onUpdateAmbulance={handleUpdateAmbulance}
@@ -5780,10 +5864,10 @@ export function App() {
 
         {activeTab === 'checklist' && (
           <ChecklistView
-            ambulances={ambulances}
-            checklists={checklists}
+            ambulances={activeAmbulances}
+            checklists={activeChecklists}
             workOrders={activeWorkOrders}
-            workshops={workshops}
+            workshops={activeWorkshops}
             closedReports={closedReports}
             onSubmitChecklist={handleSubmitChecklist}
             onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
@@ -5823,15 +5907,15 @@ export function App() {
                 }`}
               >
                 <Building2 className="w-4 h-4" />
-                Talleres Externos ({workshops.length})
+                Talleres Externos ({activeWorkshops.length})
               </button>
             </div>
 
             {ordersSubTab === 'workshops' || activeTab === 'workshops' ? (
               <WorkshopsView
-                workshops={workshops}
+                workshops={activeWorkshops}
                 workOrders={activeWorkOrders}
-                ambulances={ambulances}
+                ambulances={activeAmbulances}
                 currentRole={currentRole}
                 onAddWorkshop={handleAddWorkshop}
                 onUpdateWorkshop={handleUpdateWorkshop}
@@ -5839,10 +5923,10 @@ export function App() {
               />
             ) : (
               <WorkOrdersView
-                ambulances={ambulances}
-                workshops={workshops}
+                ambulances={activeAmbulances}
+                workshops={activeWorkshops}
                 workOrders={activeWorkOrders}
-                spareParts={spareParts}
+                spareParts={activeSpareParts}
                 currentRole={currentRole}
                 defaultReporterName={activeActorLabel}
                 initialSelectedWoId={focusedWorkOrderId}
@@ -5863,9 +5947,9 @@ export function App() {
 
         {activeTab === 'parts' && (
           <PartsInventoryView
-            spareParts={spareParts}
-            ambulances={ambulances}
-            workshops={workshops}
+            spareParts={activeSpareParts}
+            ambulances={activeAmbulances}
+            workshops={activeWorkshops}
             workOrders={activeWorkOrders}
             stockMovements={stockMovements}
             currentRole={currentRole}
@@ -5894,12 +5978,12 @@ export function App() {
             onDriveWebhookUrlChange={setDriveWebhookUrl}
             driveSecretToken={driveSecretToken}
             onDriveSecretTokenChange={setDriveSecretToken}
-            ambulances={ambulances}
-            workshops={workshops}
-            preventiveSchedules={preventiveSchedules}
-            checklists={checklists}
+            ambulances={activeAmbulances}
+            workshops={activeWorkshops}
+            preventiveSchedules={activePreventiveSchedules}
+            checklists={activeChecklists}
             workOrders={activeWorkOrders}
-            spareParts={spareParts}
+            spareParts={activeSpareParts}
             stockMovements={stockMovements}
             onDownloadJsonBackup={handleDownloadJsonBackup}
             onImportJsonBackup={handleImportJsonBackup}
@@ -6055,12 +6139,12 @@ export function App() {
         <Suspense fallback={null}>
           <AiAssistantModal
             fleetContext={{
-              ambulances,
-              workshops,
+              ambulances: activeAmbulances,
+              workshops: activeWorkshops,
               workOrders: activeWorkOrders,
-              checklists,
-              preventiveSchedules,
-              spareParts,
+              checklists: activeChecklists,
+              preventiveSchedules: activePreventiveSchedules,
+              spareParts: activeSpareParts,
             }}
             currentRole={currentRole}
             cloudSyncEnabled={cloudConfig.enabled}
@@ -6081,10 +6165,10 @@ export function App() {
       {showBreakdownReportModal && (
         <Suspense fallback={null}>
           <BreakdownReportModal
-            ambulances={ambulances}
+            ambulances={activeAmbulances}
             workOrders={activeWorkOrders}
-            checklists={checklists}
-            workshops={workshops}
+            checklists={activeChecklists}
+            workshops={activeWorkshops}
             onClose={() => setShowBreakdownReportModal(false)}
           />
         </Suspense>
@@ -6093,11 +6177,11 @@ export function App() {
       {showGlobalSearch && (
         <Suspense fallback={null}>
           <GlobalSearchModal
-            ambulances={ambulances}
+            ambulances={activeAmbulances}
             workOrders={activeWorkOrders}
-            workshops={workshops}
-            spareParts={spareParts}
-            checklists={checklists}
+            workshops={activeWorkshops}
+            spareParts={activeSpareParts}
+            checklists={activeChecklists}
             onNavigate={(tab, ambId) => {
               if (ambId) setQrSelectedAmbId(ambId);
               if (
@@ -6117,11 +6201,11 @@ export function App() {
 
       {showAlertCenter && (
         <AlertCenterModal
-          ambulances={ambulances}
-          preventiveSchedules={preventiveSchedules}
-          spareParts={spareParts}
+          ambulances={activeAmbulances}
+          preventiveSchedules={activePreventiveSchedules}
+          spareParts={activeSpareParts}
           workOrders={activeWorkOrders}
-          workshops={workshops}
+          workshops={activeWorkshops}
           dismissedAlerts={dismissedAlerts}
           onDismissAlert={handleDismissAlert}
           onDismissAlertsBulk={handleDismissAlertsBulk}

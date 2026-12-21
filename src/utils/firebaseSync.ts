@@ -470,6 +470,22 @@ export const stripUndefinedDeep = <T>(value: T): T => {
   return value;
 };
 
+const compactCollectionTombstones = (
+  items: unknown[],
+  maxAgeDays = 30,
+  nowMs = Date.now()
+): unknown[] => {
+  const cutoffMs = nowMs - maxAgeDays * 24 * 60 * 60 * 1000;
+  return items.filter((raw) => {
+    if (!raw || typeof raw !== 'object') return true;
+    const del = (raw as Record<string, unknown>).deletedAt;
+    if (typeof del !== 'string' || !del) return true;
+    const delMs = Date.parse(del);
+    if (Number.isNaN(delMs)) return false;
+    return delMs >= cutoffMs;
+  });
+};
+
 /**
  * Sube el estado dividido en documentos independientes dentro de `ambufleet_sync`
  * para evitar el límite de 1 MB de un único documento y permitir sincronización granular.
@@ -497,7 +513,7 @@ export const pushFleetStateToFirebase = async (
 
     await Promise.all(
       keysToPush.map(async (key) => {
-        const rawItems = payload[key] || [];
+        const rawItems = compactCollectionTombstones(payload[key] || [], 30);
         const items = await externalizeCollectionMedia(
           key,
           rawItems,
@@ -609,8 +625,60 @@ export const pullFleetStateFromFirebase = async (
   }
 };
 
+export interface RealtimeDocChangeInput {
+  type: 'added' | 'modified' | 'removed';
+  id: string;
+  data: Record<string, unknown>;
+}
+
 /**
- * Suscripción en tiempo real (onSnapshot) a cambios remotos en `ambufleet_sync`.
+ * Filtra únicamente cambios remotos reales en colecciones de flota (`FLEET_COLLECTION_KEYS`),
+ * ignorando documentos auxiliares como `presence`, `meta`, `ai_config`, `drive_config`,
+ * ecos propios (`LOCAL_CLIENT_ID`) o re-emisiones duplicadas con el mismo `updatedAt`.
+ */
+export const extractRemoteFleetDocChanges = (
+  changes: RealtimeDocChangeInput[],
+  localClientId: string,
+  lastSeenByKey: Map<FleetCollectionKey, string>
+): {
+  partial: Partial<FirebaseFleetPayload>;
+  hasRemoteChange: boolean;
+  latestUpdatedAt: string;
+} => {
+  const partial: Partial<FirebaseFleetPayload> = {};
+  let hasRemoteChange = false;
+  let latestUpdatedAt = '';
+
+  for (const change of changes) {
+    if (change.type === 'removed') continue;
+    const { id, data } = change;
+    if (!(FLEET_COLLECTION_KEYS as readonly string[]).includes(id)) continue;
+    if (data.clientId === localClientId) continue;
+    if (!Array.isArray(data.items)) continue;
+
+    const key = id as FleetCollectionKey;
+    const docUpdatedAt = typeof data.updatedAt === 'string' ? data.updatedAt : '';
+    if (docUpdatedAt && lastSeenByKey.get(key) === docUpdatedAt) {
+      continue;
+    }
+
+    if (docUpdatedAt) {
+      lastSeenByKey.set(key, docUpdatedAt);
+      if (docUpdatedAt > latestUpdatedAt) {
+        latestUpdatedAt = docUpdatedAt;
+      }
+    }
+    partial[key] = data.items;
+    hasRemoteChange = true;
+  }
+
+  return { partial, hasRemoteChange, latestUpdatedAt };
+};
+
+/**
+ * Suscripción en tiempo real (onSnapshot) a cambios remotos reales en `ambufleet_sync`.
+ * Usa `snapshot.docChanges()` para que los latidos de `presence` u otros documentos
+ * auxiliares no provoquen recargas ni fusiones fantasma cada 60 segundos.
  */
 export const subscribeFleetRealtime = (
   onRemoteUpdate: (data: Partial<FirebaseFleetPayload>, updatedAt: string) => void,
@@ -620,31 +688,22 @@ export const subscribeFleetRealtime = (
 ): (() => void) => {
   const { db } = getFirebaseServices(projectId, apiKey);
   const colRef = collection(db, 'ambufleet_sync');
+  const lastSeenByKey = new Map<FleetCollectionKey, string>();
 
   return onSnapshot(
     colRef,
     (snapshot) => {
       if (snapshot.empty) return;
-      const partial: Partial<FirebaseFleetPayload> = {};
-      let hasRemoteChange = false;
-      let latestUpdatedAt = '';
+      const changes: RealtimeDocChangeInput[] = snapshot
+        .docChanges()
+        .map((c) => ({
+          type: c.type,
+          id: c.doc.id,
+          data: c.doc.data() as Record<string, unknown>,
+        }));
 
-      snapshot.forEach((docSnap) => {
-        const id = docSnap.id;
-        const data = docSnap.data() as Record<string, unknown>;
-        if (data.clientId === LOCAL_CLIENT_ID) return;
-
-        if ((FLEET_COLLECTION_KEYS as readonly string[]).includes(id)) {
-          const key = id as FleetCollectionKey;
-          if (Array.isArray(data.items)) {
-            partial[key] = data.items;
-            hasRemoteChange = true;
-            if (typeof data.updatedAt === 'string' && data.updatedAt > latestUpdatedAt) {
-              latestUpdatedAt = data.updatedAt;
-            }
-          }
-        }
-      });
+      const { partial, hasRemoteChange, latestUpdatedAt } =
+        extractRemoteFleetDocChanges(changes, LOCAL_CLIENT_ID, lastSeenByKey);
 
       if (hasRemoteChange) {
         onRemoteUpdate(partial, latestUpdatedAt || new Date().toISOString());
