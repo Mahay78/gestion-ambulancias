@@ -164,6 +164,7 @@ import {
 } from './utils/workOrderEnhancements';
 import { resolveChecklistItemsInPlace } from './utils/pizarraResolution';
 import {
+  collectAutoSharedBoardItems,
   createSharedBoardNotice,
   partitionAndSortSharedBoard,
   softDeleteSharedBoardNotice,
@@ -468,10 +469,24 @@ export function App() {
     () => partitionAndSortSharedBoard(sharedBoard),
     [sharedBoard]
   );
-  const sharedBoardPendingCount = pendingBoardNotices.length;
+  const autoBoardItems = useMemo(
+    () =>
+      collectAutoSharedBoardItems({
+        ambulances,
+        spareParts,
+        checklists,
+        workOrders: activeWorkOrders,
+        preventiveSchedules,
+      }),
+    [ambulances, spareParts, checklists, activeWorkOrders, preventiveSchedules]
+  );
+  const sharedBoardPendingCount =
+    pendingBoardNotices.length + autoBoardItems.length;
   const sharedBoardHasUrgent = useMemo(
-    () => pendingBoardNotices.some((n) => n.urgent),
-    [pendingBoardNotices]
+    () =>
+      pendingBoardNotices.some((n) => n.urgent) ||
+      autoBoardItems.some((i) => i.urgent),
+    [pendingBoardNotices, autoBoardItems]
   );
 
   const logAudit = (action: string, target: string, details?: string) => {
@@ -5207,6 +5222,7 @@ export function App() {
         {activeTab === 'board' && (
           <SharedBoardView
             notices={sharedBoard}
+            autoItems={autoBoardItems}
             ambulances={ambulances}
             activeActorLabel={activeActorLabel}
             onAddNotice={handleAddSharedBoardNotice}
@@ -5217,6 +5233,50 @@ export function App() {
             onOpenAmbulance={(ambId) => {
               setQrSelectedAmbId(ambId);
               setActiveTab('pizarra');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onRestockOnboardPart={handleRestockVehiclePart}
+            onResolveAutoItem={(item) => {
+              if (!item.ambulanceId) return;
+              handleResolvePizarraItemsInPlace(
+                item.ambulanceId,
+                [
+                  {
+                    id: item.id,
+                    category: 'Checklist / Parte',
+                    urgency: item.urgent ? 'critical' : 'warning',
+                    title: item.text,
+                    detail: item.detail,
+                    targetTab: 'fleet',
+                    checklistId: item.checklistId,
+                    checklistItemId: item.checklistItemId,
+                  },
+                ],
+                'Solucionado en el momento desde Tablón Común (sin taller).'
+              );
+            }}
+            onNavigateAutoItem={(item) => {
+              if (item.ambulanceId) {
+                setQrSelectedAmbId(item.ambulanceId);
+              }
+              if (item.workOrderId) {
+                setFocusedWorkOrderId(item.workOrderId);
+              }
+              if (item.targetTab === 'preventive') {
+                setActiveTab('fleet');
+                setFleetSubTab(
+                  currentRole === 'Encargado' ? 'preventive' : 'vehicles'
+                );
+              } else if (
+                item.targetTab === 'workorders' &&
+                currentRole === 'Operador'
+              ) {
+                setActiveTab('pizarra');
+              } else {
+                if (item.targetTab === 'workorders') setOrdersSubTab('orders');
+                if (item.targetTab === 'fleet') setFleetSubTab('vehicles');
+                setActiveTab(item.targetTab);
+              }
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
           />

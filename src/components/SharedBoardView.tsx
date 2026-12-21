@@ -5,6 +5,7 @@ import {
   SharedBoardNotice,
 } from '../types';
 import {
+  AutoSharedBoardItem,
   SHARED_BOARD_CATEGORIES,
   partitionAndSortSharedBoard,
 } from '../utils/sharedBoard';
@@ -26,10 +27,12 @@ import {
   Trash2,
   Truck,
   X,
+  Zap,
 } from 'lucide-react';
 
 interface SharedBoardViewProps {
   notices: SharedBoardNotice[];
+  autoItems?: AutoSharedBoardItem[];
   ambulances: Ambulance[];
   activeActorLabel: string;
   onAddNotice: (params: {
@@ -45,6 +48,9 @@ interface SharedBoardViewProps {
   onDeleteNotice: (noticeId: string) => void;
   onSendToPizarra?: (ambulanceId: string, notice: SharedBoardNotice) => void;
   onOpenAmbulance?: (ambulanceId: string) => void;
+  onRestockOnboardPart?: (ambulanceId: string, partId: string) => void;
+  onResolveAutoItem?: (item: AutoSharedBoardItem) => void;
+  onNavigateAutoItem?: (item: AutoSharedBoardItem) => void;
 }
 
 const CATEGORY_STYLES: Record<SharedBoardCategory, string> = {
@@ -71,6 +77,7 @@ const formatDateTimeEs = (iso?: string): string => {
 
 export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
   notices,
+  autoItems = [],
   ambulances,
   activeActorLabel,
   onAddNotice,
@@ -79,6 +86,9 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
   onDeleteNotice,
   onSendToPizarra,
   onOpenAmbulance,
+  onRestockOnboardPart,
+  onResolveAutoItem,
+  onNavigateAutoItem,
 }) => {
   const [text, setText] = useState('');
   const [category, setCategory] = useState<SharedBoardCategory>(
@@ -91,6 +101,7 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
   const [photoError, setPhotoError] = useState('');
 
   const [viewMode, setViewMode] = useState<'pending' | 'resolved'>('pending');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'auto' | 'manual'>('all');
   const [categoryFilter, setCategoryFilter] = useState<'Todas' | SharedBoardCategory>(
     'Todas'
   );
@@ -103,9 +114,12 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
     [notices]
   );
 
+  const totalPendingCount = pending.length + autoItems.length;
   const urgentPendingCount = useMemo(
-    () => pending.filter((n) => n.urgent).length,
-    [pending]
+    () =>
+      pending.filter((n) => n.urgent).length +
+      autoItems.filter((i) => i.urgent).length,
+    [pending, autoItems]
   );
 
   const ambulanceMap = useMemo(
@@ -157,7 +171,24 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
     showToast('✅ Publicado en el Tablón Común para todo el equipo.');
   };
 
+  const visibleAutoItems = useMemo(() => {
+    if (viewMode !== 'pending' || sourceFilter === 'manual') return [];
+    const q = searchQuery.trim().toLowerCase();
+    return autoItems.filter((item) => {
+      if (categoryFilter !== 'Todas' && item.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const amb = item.ambulanceId ? ambulanceMap.get(item.ambulanceId) : undefined;
+      const haystack = `${item.text} ${item.detail} ${item.category} ${item.sourceLabel} ${
+        amb ? `${amb.code} ${amb.plate}` : ''
+      }`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [viewMode, sourceFilter, autoItems, categoryFilter, searchQuery, ambulanceMap]);
+
   const visibleList = useMemo(() => {
+    if (viewMode === 'pending' && sourceFilter === 'auto') return [];
     const base = viewMode === 'pending' ? pending : resolved;
     const q = searchQuery.trim().toLowerCase();
     return base.filter((n) => {
@@ -171,7 +202,7 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
       }`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [viewMode, pending, resolved, categoryFilter, searchQuery, ambulanceMap]);
+  }, [viewMode, sourceFilter, pending, resolved, categoryFilter, searchQuery, ambulanceMap]);
 
   return (
     <div className="space-y-5">
@@ -186,7 +217,7 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
               Tablón Común — Cosas que Faltan y Avisos
             </h2>
             <p className="text-xs text-slate-500">
-              Visible en tiempo real para todo el equipo · Publicando como{' '}
+              Se llena <strong>automáticamente</strong> con lo que falta en almacén, unidades, partes y vencimientos + notas del equipo ·{' '}
               <strong className="text-slate-700">{activeActorLabel}</strong>
             </p>
           </div>
@@ -194,8 +225,14 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
           <span className="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200">
-            {pending.length} pendiente{pending.length === 1 ? '' : 's'}
+            {totalPendingCount} pendiente{totalPendingCount === 1 ? '' : 's'}
           </span>
+          {autoItems.length > 0 && (
+            <span className="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-800 border border-sky-200 flex items-center gap-1">
+              <Zap className="w-3.5 h-3.5" />
+              {autoItems.length} automática{autoItems.length === 1 ? '' : 's'}
+            </span>
+          )}
           {urgentPendingCount > 0 && (
             <span className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
               <AlertTriangle className="w-3.5 h-3.5" />
@@ -351,29 +388,56 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
       {/* Filtros y pestañas Pendientes / Resueltas */}
       <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setViewMode('pending')}
-              className={`px-3 py-1.5 rounded-lg transition ${
-                viewMode === 'pending'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Pendientes ({pending.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('resolved')}
-              className={`px-3 py-1.5 rounded-lg transition ${
-                viewMode === 'resolved'
-                  ? 'bg-white text-emerald-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Resueltas ({resolved.length})
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setViewMode('pending')}
+                className={`px-3 py-1.5 rounded-lg transition ${
+                  viewMode === 'pending'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Pendientes ({totalPendingCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('resolved')}
+                className={`px-3 py-1.5 rounded-lg transition ${
+                  viewMode === 'resolved'
+                    ? 'bg-white text-emerald-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Resueltas ({resolved.length})
+              </button>
+            </div>
+
+            {viewMode === 'pending' && (
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'all', label: `Todo (${totalPendingCount})` },
+                    { id: 'auto', label: `⚡ Auto (${autoItems.length})` },
+                    { id: 'manual', label: `Manuales (${pending.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSourceFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      sourceFilter === opt.id
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="relative flex-1 min-w-[180px] max-w-xs">
@@ -406,21 +470,22 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
         </div>
       </div>
 
-      {/* Listado de notas */}
-      {visibleList.length === 0 ? (
+      {/* Listado de notas (Automáticas + Manuales) */}
+      {visibleList.length === 0 && visibleAutoItems.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
           <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
           <p className="text-sm font-bold text-slate-800">
             {viewMode === 'pending'
-              ? '¡Tablón al día! No hay nada pendiente con estos filtros.'
+              ? '¡Tablón al día! No falta nada en la flota ni hay avisos pendientes.'
               : 'Todavía no hay notas resueltas registradas.'}
           </p>
           <p className="text-xs text-slate-500">
-            Usa el recuadro de arriba para apuntar material que falte, recados o avisos para todo el equipo.
+            Cualquier falta de stock, dotación a bordo, avería, vencimiento o nota del equipo aparecerá aquí automáticamente.
           </p>
         </div>
       ) : (
         <div className="space-y-2.5">
+          {/* Notas manuales primero (fijadas y urgentes arriba) */}
           {visibleList.map((notice) => {
             const amb = notice.ambulanceId
               ? ambulanceMap.get(notice.ambulanceId)
@@ -609,6 +674,114 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+
+          {/* Ítems detectados automáticamente desde toda la flota (se quitan solos al resolverse) */}
+          {visibleAutoItems.map((item) => {
+            const amb = item.ambulanceId
+              ? ambulanceMap.get(item.ambulanceId)
+              : undefined;
+            return (
+              <article
+                key={item.id}
+                className={`bg-white rounded-2xl border shadow-xs p-4 transition ${
+                  item.urgent
+                    ? 'border-rose-300 border-l-4 border-l-rose-600 bg-rose-50/15'
+                    : 'border-sky-200 border-l-4 border-l-sky-500'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-extrabold">
+                      <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300 inline-flex items-center gap-0.5">
+                        <Zap className="w-3 h-3" /> AUTO · {item.sourceLabel}
+                      </span>
+                      {item.urgent && (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 inline-flex items-center gap-0.5">
+                          <AlertTriangle className="w-3 h-3" /> URGENTE
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-full border ${
+                          CATEGORY_STYLES[item.category]
+                        }`}
+                      >
+                        {item.category}
+                      </span>
+                      {amb && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAmbulance?.(amb.id)}
+                          className="px-2 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center gap-1"
+                          title={`Abrir ${amb.code} en la Pizarra`}
+                        >
+                          <Truck className="w-3 h-3" />
+                          {amb.code} ({amb.plate})
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-bold text-slate-900 break-words">
+                      {item.text}
+                    </p>
+                    {item.detail && (
+                      <p className="text-xs text-slate-500">{item.detail}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {item.onboardPartId &&
+                      item.ambulanceId &&
+                      onRestockOnboardPart && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRestockOnboardPart(
+                              item.ambulanceId!,
+                              item.onboardPartId!
+                            );
+                            showToast(
+                              `✅ Dotación marcada como repuesta (${amb?.code || 'unidad'}).`
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1 shadow-xs"
+                          title="Marcar dotación como repuesta a bordo"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Repuesta
+                        </button>
+                      )}
+
+                    {item.checklistId && onResolveAutoItem && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onResolveAutoItem(item);
+                          showToast(
+                            '✅ Resuelto en el momento (sin taller) y retirado del Tablón.'
+                          );
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1 shadow-xs"
+                        title="Solucionar y cerrar solo este punto en el momento sin taller"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Solucionado
+                      </button>
+                    )}
+
+                    {onNavigateAutoItem && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateAutoItem(item)}
+                        className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold flex items-center gap-1"
+                      >
+                        Ir <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  collectAutoSharedBoardItems,
   createSharedBoardNotice,
   partitionAndSortSharedBoard,
   softDeleteSharedBoardNotice,
@@ -7,6 +8,13 @@ import {
   toggleSharedBoardNoticePin,
 } from '../sharedBoard';
 import { mergeCollectionBidirectionalWithStats } from '../syncMerge';
+import {
+  Ambulance,
+  FleetChecklist,
+  PreventiveSchedule,
+  SparePart,
+  WorkOrder,
+} from '../../types';
 
 describe('sharedBoard notices (Tablón Común)', () => {
   it('orders pending notices with pinned first, then urgent, then newest, and hides soft-deleted items', () => {
@@ -103,5 +111,150 @@ describe('sharedBoard notices (Tablón Común)', () => {
     );
     const { pending } = partitionAndSortSharedBoard(mergeRes.merged);
     expect(pending).toHaveLength(0);
+  });
+
+  it('automatically collects missing warehouse stock, onboard dotación, open faults, expiring docs, overdue preventives, and open work orders', () => {
+    const ambulances: Ambulance[] = [
+      {
+        id: 'amb-1',
+        code: 'AMB-01',
+        plate: '1234-ABC',
+        brand: 'Mercedes',
+        model: 'Sprinter',
+        year: 2022,
+        vin: 'WDB9076351P000001',
+        fuelType: 'Diésel',
+        notes: '',
+        type: 'SVA (UVI Móvil)',
+        status: 'Disponible',
+        mileage: 150500,
+        lastServiceDate: '2026-06-01',
+        lastServiceMileage: 135000,
+        itvExpiry: '2026-12-25', // vence en 4 días
+        sanitaryCertExpiry: '2027-06-01',
+        insuranceExpiry: '2027-06-01',
+        baseLocation: 'Base Central',
+        onboardParts: [
+          {
+            partId: 'p-1',
+            partName: 'Bombilla H7',
+            requiredQty: 2,
+            currentQty: 0,
+            status: 'Falta',
+          },
+        ],
+      },
+    ];
+
+    const spareParts: SparePart[] = [
+      {
+        id: 'p-1',
+        sku: 'H7-01',
+        name: 'Bombilla H7 12V',
+        category: 'Eléctrico y Prioritarios',
+        compatibleModels: ['Sprinter'],
+        stockQuantity: 0,
+        minStockAlert: 4,
+        warehouseLocation: 'Estantería A1',
+        supplier: 'Recambios Isla',
+        isVehicleOnboardStandard: true,
+      },
+      {
+        id: 'p-2',
+        sku: 'OIL-01',
+        name: 'Aceite 5W30',
+        category: 'Filtros y Lubricantes',
+        compatibleModels: ['Sprinter'],
+        stockQuantity: 10,
+        minStockAlert: 2,
+        warehouseLocation: 'Estantería B2',
+        supplier: 'Recambios Isla',
+        isVehicleOnboardStandard: false,
+      },
+    ];
+
+    const checklists: FleetChecklist[] = [
+      {
+        id: 'chk-1',
+        ambulanceId: 'amb-1',
+        date: '2026-12-21',
+        inspectorName: 'Operador',
+        mileageAtInspection: 150500,
+        overallUrgency: 'Prioritaria',
+        generalObservations: 'Revisar puerta',
+        workshopStatus: 'Pendiente de Asignar Taller',
+        missingParts: [],
+        items: [
+          {
+            id: 'i-1',
+            section: 'Neumáticos y Carrocería',
+            label: 'Cierre puerta lateral',
+            status: 'Avería',
+            comment: 'No encaja bien',
+          },
+        ],
+      },
+    ];
+
+    const workOrders: WorkOrder[] = [
+      {
+        id: 'wo-1',
+        code: 'OR-2026-050',
+        ambulanceId: 'amb-1',
+        workshopId: 'ws-1',
+        type: 'Correctivo (Avería)',
+        priority: 'Alta',
+        status: 'En taller',
+        title: 'Alternador',
+        description: 'No carga batería',
+        reportedBy: 'Fran',
+        createdAt: '2026-12-18',
+        entryDate: '2026-12-18',
+        estimatedExitDate: '2026-12-20', // SLA vencido
+        mileageAtEntry: 150000,
+        partsUsed: [],
+        workshopReport: '',
+        warranty: '6 meses',
+      },
+    ];
+
+    const preventiveSchedules: PreventiveSchedule[] = [
+      {
+        id: 'prev-1',
+        ambulanceId: 'amb-1',
+        title: 'Revisión 150.000 km',
+        category: 'Aceite y Filtros',
+        intervalKm: 15000,
+        lastDoneDate: '2026-06-01',
+        lastDoneKm: 135000,
+        nextDueKm: 150000, // VENCIDO (km actual 150500)
+        nextDueDate: '2027-01-15',
+      },
+    ];
+
+    const autoItems = collectAutoSharedBoardItems({
+      ambulances,
+      spareParts,
+      checklists,
+      workOrders,
+      preventiveSchedules,
+      today: '2026-12-21',
+    });
+
+    const ids = autoItems.map((i) => i.id);
+    expect(ids).toContain('auto-part-p-1');
+    expect(ids).not.toContain('auto-part-p-2'); // stock suficiente
+    expect(ids).toContain('auto-onboard-amb-1-p-1');
+    expect(ids).toContain('auto-chk-chk-1-i-1');
+    expect(ids).toContain('auto-wo-wo-1');
+    expect(ids).toContain('auto-doc-amb-1-ITV');
+    expect(ids).toContain('auto-prev-prev-1');
+
+    // Los urgentes deben aparecer antes que los no urgentes
+    const firstNonUrgentIdx = autoItems.findIndex((i) => !i.urgent);
+    const lastUrgentIdx = autoItems.map((i) => i.urgent).lastIndexOf(true);
+    if (firstNonUrgentIdx !== -1) {
+      expect(lastUrgentIdx).toBeLessThan(firstNonUrgentIdx);
+    }
   });
 });
