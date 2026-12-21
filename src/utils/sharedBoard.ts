@@ -19,21 +19,20 @@ export const createSharedBoardNotice = (params: {
   nowIso?: string;
 }): SharedBoardNotice => {
   const nowIso = params.nowIso || new Date().toISOString();
-  return stampEntityUpdate(
-    {
-      id: `board-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      text: params.text.trim(),
-      category: params.category,
-      urgent: Boolean(params.urgent),
-      pinned: Boolean(params.pinned),
-      ambulanceId: params.ambulanceId?.trim() || undefined,
-      photoUrl: params.photoUrl || undefined,
-      createdBy: params.createdBy,
-      createdAt: nowIso,
-      done: false,
-    },
-    nowIso
-  );
+  const notice: SharedBoardNotice = {
+    id: `board-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    text: params.text.trim(),
+    category: params.category,
+    urgent: Boolean(params.urgent),
+    pinned: Boolean(params.pinned),
+    createdBy: params.createdBy,
+    createdAt: nowIso,
+    done: false,
+  };
+  const cleanAmbId = params.ambulanceId?.trim();
+  if (cleanAmbId) notice.ambulanceId = cleanAmbId;
+  if (params.photoUrl) notice.photoUrl = params.photoUrl;
+  return stampEntityUpdate(notice, nowIso);
 };
 
 export const toggleSharedBoardNoticeDone = (
@@ -44,24 +43,25 @@ export const toggleSharedBoardNoticeDone = (
   nowIso = new Date().toISOString()
 ): SharedBoardNotice => {
   if (done) {
-    return stampEntityUpdate(
-      {
-        ...notice,
-        done: true,
-        doneBy: actorLabel,
-        doneAt: nowIso,
-        resolutionNote: resolutionNote?.trim() || notice.resolutionNote,
-      },
-      nowIso
-    );
+    const next: SharedBoardNotice = {
+      ...notice,
+      done: true,
+      doneBy: actorLabel,
+      doneAt: nowIso,
+    };
+    const cleanNote = resolutionNote?.trim() || notice.resolutionNote?.trim();
+    if (cleanNote) {
+      next.resolutionNote = cleanNote;
+    } else {
+      delete next.resolutionNote;
+    }
+    return stampEntityUpdate(next, nowIso);
   }
+  const { doneBy: _db, doneAt: _da, resolutionNote: _rn, ...rest } = notice;
   return stampEntityUpdate(
     {
-      ...notice,
+      ...rest,
       done: false,
-      doneBy: undefined,
-      doneAt: undefined,
-      resolutionNote: undefined,
     },
     nowIso
   );

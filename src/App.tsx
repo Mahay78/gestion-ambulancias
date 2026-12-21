@@ -718,7 +718,14 @@ export function App() {
       if (unsubscribeDriveConfig) unsubscribeDriveConfig();
       if (unsubscribeStaffProfiles) unsubscribeStaffProfiles();
     };
-  }, [isAuthenticated, cloudConfig.enabled, cloudConfig.firebaseProjectId, cloudConfig.firebaseApiKey, isOnline]);
+  }, [
+    isAuthenticated,
+    cloudConfig.enabled,
+    cloudConfig.firebaseProjectId,
+    cloudConfig.firebaseApiKey,
+    isOnline,
+    firebaseUserEmail,
+  ]);
 
   // Escuchar partes rápidos enviados desde los móviles de las unidades (por matrícula)
   useEffect(() => {
@@ -1188,6 +1195,7 @@ export function App() {
     stockMovements,
     auditLogs,
     sharedBoard,
+    firebaseUserEmail,
   ]);
 
   // Persistencia automática, control de cuota y snapshot de backup automático (solo tras hidratar IndexedDB)
@@ -3922,6 +3930,63 @@ export function App() {
     return { ok: false, error: err };
   };
 
+  const [boardSyncStatus, setBoardSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'error'
+  >('idle');
+  const [boardSyncError, setBoardSyncError] = useState<string>('');
+
+  const pushSharedBoardImmediately = (nextBoard: SharedBoardNotice[]) => {
+    if (!cloudConfig.enabled || !isOnline) return;
+    const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+    setBoardSyncStatus('syncing');
+    setBoardSyncError('');
+    const nowIso = new Date().toISOString();
+    void pushFleetStateToFirebase(
+      {
+        updatedAt: nowIso,
+        updatedByRole: activeActorLabel,
+        ambulances,
+        workshops,
+        preventiveSchedules,
+        checklists,
+        workOrders,
+        spareParts,
+        stockMovements,
+        auditLogs,
+        sharedBoard: nextBoard,
+      },
+      pid,
+      key,
+      ['sharedBoard']
+    ).then((res) => {
+      if (res.ok) {
+        dirtyKeysRef.current.delete('sharedBoard');
+        const remaining = Array.from(dirtyKeysRef.current);
+        savePendingSyncKeys(remaining);
+        setPendingSyncKeys(remaining);
+        setRealtimeLive(true);
+        setBoardSyncStatus('synced');
+        setBoardSyncError('');
+        setCloudConfig((prev) => {
+          const next = { ...prev, lastSyncedAt: res.timestamp };
+          saveCloudSyncConfig(next);
+          return next;
+        });
+      } else {
+        dirtyKeysRef.current.add('sharedBoard');
+        const remaining = Array.from(dirtyKeysRef.current);
+        savePendingSyncKeys(remaining);
+        setPendingSyncKeys(remaining);
+        setBoardSyncStatus('error');
+        const errText = res.error || 'No se pudo subir al Tablón en la nube.';
+        setBoardSyncError(errText);
+        recordAppError('SharedBoardSync', errText);
+        setFirebaseStatusMsg(`⚠️ Tablón Común: ${errText}`);
+      }
+    });
+  };
+
   // --- Handlers Tablón Común ---
   const handleAddSharedBoardNotice = (params: {
     text: string;
@@ -3935,7 +4000,9 @@ export function App() {
       ...params,
       createdBy: activeActorLabel,
     });
-    setSharedBoard((prev) => [created, ...prev]);
+    const nextBoard = [created, ...sharedBoard];
+    setSharedBoard(nextBoard);
+    pushSharedBoardImmediately(nextBoard);
     logAudit(
       'Nota Tablón Común',
       params.category,
@@ -3959,13 +4026,15 @@ export function App() {
         subfolder: folder,
       }).then((resolvedRef) => {
         if (!isDriveMediaRef(resolvedRef)) return;
-        setSharedBoard((prev) =>
-          prev.map((n) =>
+        setSharedBoard((prev) => {
+          const updated = prev.map((n) =>
             n.id === created.id
               ? stampEntityUpdate({ ...n, photoUrl: resolvedRef })
               : n
-          )
-        );
+          );
+          pushSharedBoardImmediately(updated);
+          return updated;
+        });
       });
     }
   };
@@ -3975,27 +4044,29 @@ export function App() {
     done: boolean,
     resolutionNote?: string
   ) => {
-    setSharedBoard((prev) =>
-      prev.map((n) =>
-        n.id === noticeId
-          ? toggleSharedBoardNoticeDone(n, done, activeActorLabel, resolutionNote)
-          : n
-      )
+    const nextBoard = sharedBoard.map((n) =>
+      n.id === noticeId
+        ? toggleSharedBoardNoticeDone(n, done, activeActorLabel, resolutionNote)
+        : n
     );
+    setSharedBoard(nextBoard);
+    pushSharedBoardImmediately(nextBoard);
   };
 
   const handleToggleSharedBoardPin = (noticeId: string) => {
-    setSharedBoard((prev) =>
-      prev.map((n) => (n.id === noticeId ? toggleSharedBoardNoticePin(n) : n))
+    const nextBoard = sharedBoard.map((n) =>
+      n.id === noticeId ? toggleSharedBoardNoticePin(n) : n
     );
+    setSharedBoard(nextBoard);
+    pushSharedBoardImmediately(nextBoard);
   };
 
   const handleDeleteSharedBoardNotice = (noticeId: string) => {
-    setSharedBoard((prev) =>
-      prev.map((n) =>
-        n.id === noticeId ? softDeleteSharedBoardNotice(n) : n
-      )
+    const nextBoard = sharedBoard.map((n) =>
+      n.id === noticeId ? softDeleteSharedBoardNotice(n) : n
     );
+    setSharedBoard(nextBoard);
+    pushSharedBoardImmediately(nextBoard);
   };
 
   const handleSendSharedBoardNoticeToPizarra = (
@@ -5209,6 +5280,12 @@ export function App() {
             notices={sharedBoard}
             ambulances={ambulances}
             activeActorLabel={activeActorLabel}
+            isOnline={isOnline}
+            firebaseUserEmail={firebaseUserEmail}
+            realtimeLive={realtimeLive}
+            syncStatus={boardSyncStatus}
+            syncError={boardSyncError}
+            onOpenCloudSync={() => setShowBackupModal(true)}
             onAddNotice={handleAddSharedBoardNotice}
             onToggleDone={handleToggleSharedBoardDone}
             onTogglePin={handleToggleSharedBoardPin}

@@ -7,6 +7,7 @@ import {
   toggleSharedBoardNoticePin,
 } from '../sharedBoard';
 import { mergeCollectionBidirectionalWithStats } from '../syncMerge';
+import { stripUndefinedDeep } from '../firebaseSync';
 
 describe('sharedBoard notices (Tablón Común)', () => {
   it('orders pending notices with pinned first, then urgent, then newest, and hides soft-deleted items', () => {
@@ -103,5 +104,32 @@ describe('sharedBoard notices (Tablón Común)', () => {
     );
     const { pending } = partitionAndSortSharedBoard(mergeRes.merged);
     expect(pending).toHaveLength(0);
+  });
+
+  it('never produces undefined properties for Firestore setDoc and strips nested undefined values', () => {
+    const created = createSharedBoardNotice({
+      text: 'Faltan guantes talla L',
+      category: 'Falta material / Compra',
+      urgent: false,
+      createdBy: 'Encargado (Fran)',
+    });
+    expect(Object.values(created).some((v) => v === undefined)).toBe(false);
+    expect('ambulanceId' in created).toBe(false);
+    expect('photoUrl' in created).toBe(false);
+
+    const done = toggleSharedBoardNoticeDone(created, true, 'Operador');
+    expect(Object.values(done).some((v) => v === undefined)).toBe(false);
+
+    const reopened = toggleSharedBoardNoticeDone(done, false, 'Operador');
+    expect(Object.values(reopened).some((v) => v === undefined)).toBe(false);
+    expect('doneBy' in reopened).toBe(false);
+
+    const cleaned = stripUndefinedDeep({
+      items: [{ id: '1', nested: { a: 1, b: undefined }, arr: [1, undefined, 2] }],
+      extra: undefined,
+    });
+    expect(cleaned).toEqual({
+      items: [{ id: '1', nested: { a: 1 }, arr: [1, 2] }],
+    });
   });
 });

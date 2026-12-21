@@ -32,6 +32,12 @@ interface SharedBoardViewProps {
   notices: SharedBoardNotice[];
   ambulances: Ambulance[];
   activeActorLabel: string;
+  isOnline?: boolean;
+  firebaseUserEmail?: string | null;
+  realtimeLive?: boolean;
+  syncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
+  syncError?: string;
+  onOpenCloudSync?: () => void;
   onAddNotice: (params: {
     text: string;
     category: SharedBoardCategory;
@@ -73,6 +79,12 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
   notices,
   ambulances,
   activeActorLabel,
+  isOnline = true,
+  firebaseUserEmail,
+  realtimeLive = false,
+  syncStatus = 'idle',
+  syncError = '',
+  onOpenCloudSync,
   onAddNotice,
   onToggleDone,
   onTogglePin,
@@ -185,9 +197,28 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
             <h2 className="text-lg font-extrabold text-slate-900">
               Tablón Común — Cosas que Faltan y Avisos
             </h2>
-            <p className="text-xs text-slate-500">
-              Visible en tiempo real para todo el equipo · Publicando como{' '}
-              <strong className="text-slate-700">{activeActorLabel}</strong>
+            <p className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>
+                Publicando como{' '}
+                <strong className="text-slate-700">{activeActorLabel}</strong>
+              </span>
+              {syncStatus === 'syncing' ? (
+                <span className="text-blue-600 font-bold">
+                  · ⏳ Guardando en la nube...
+                </span>
+              ) : firebaseUserEmail && isOnline && realtimeLive ? (
+                <span className="text-emerald-700 font-bold">
+                  · 🟢 En vivo en todos los dispositivos
+                </span>
+              ) : !isOnline ? (
+                <span className="text-amber-700 font-bold">
+                  · 🟠 Sin conexión (se subirá al volver internet)
+                </span>
+              ) : (
+                <span className="text-amber-700 font-bold">
+                  · 🟠 Modo local (sin Cuenta Flota Email)
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -207,6 +238,26 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Aviso claro si está en Modo Local o si hubo error al subir a Firebase */}
+      {(!firebaseUserEmail || syncStatus === 'error') && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {syncStatus === 'error' && syncError
+              ? `⚠️ No se pudo sincronizar el Tablón con Firebase: ${syncError}`
+              : '⚠️ Estás en Modo Clave Local: lo que publiques aquí solo se verá en este dispositivo hasta que conectes tu Cuenta Flota (Email).'}
+          </span>
+          {onOpenCloudSync && (
+            <button
+              type="button"
+              onClick={onOpenCloudSync}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold shrink-0"
+            >
+              Conectar y Sincronizar ahora
+            </button>
+          )}
+        </div>
+      )}
 
       {toastMsg && (
         <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold">

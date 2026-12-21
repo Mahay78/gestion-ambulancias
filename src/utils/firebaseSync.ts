@@ -156,6 +156,9 @@ export const ensureFirebaseAuthSession = async (
 ): Promise<{ ok: boolean; user?: User; error?: string }> => {
   try {
     const { auth } = getFirebaseServices(projectId, apiKey);
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
     if (auth.currentUser) {
       return { ok: true, user: auth.currentUser };
     }
@@ -445,10 +448,28 @@ const retryWithBackoff = async <T>(
   throw lastError;
 };
 
+export const stripUndefinedDeep = <T>(value: T): T => {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+};
+
 /**
  * Sube el estado dividido en documentos independientes dentro de `ambufleet_sync`
  * para evitar el límite de 1 MB de un único documento y permitir sincronización granular.
- * Externaliza automáticamente fotos y firmas base64 a Firebase Storage.
+ * Externaliza automáticamente fotos y firmas base64 a Google Drive / Firebase Storage.
  */
 export const pushFleetStateToFirebase = async (
   payload: FirebaseFleetPayload,
@@ -479,12 +500,12 @@ export const pushFleetStateToFirebase = async (
           projectId,
           apiKey
         );
-        const docPayload = {
+        const docPayload = stripUndefinedDeep({
           items,
           updatedAt: payload.updatedAt,
           updatedByRole: payload.updatedByRole,
           clientId: LOCAL_CLIENT_ID,
-        };
+        });
         const bytes = estimateJsonBytes(docPayload);
         if (bytes > FIRESTORE_DOC_SOFT_LIMIT_BYTES) {
           warnings.push(
