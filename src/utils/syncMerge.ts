@@ -119,3 +119,77 @@ export const mergeCollectionById = <T extends SyncableRecord>(
 
   return Array.from(merged.values());
 };
+
+export interface BidirectionalMergeResult<T extends SyncableRecord> {
+  merged: T[];
+  localOnlyAdded: number;
+  remoteOnlyAdded: number;
+  localWins: number;
+  remoteWins: number;
+}
+
+/**
+ * Fusión bidireccional sin pérdida entre una colección local y una remota:
+ * - Conserva TODOS los registros que solo existen en local y TODOS los que solo existen en la nube.
+ * - Si un registro existe en ambos lados, aplica Last-Write-Wins por `updatedAt`/`deletedAt`
+ *   (los registros remotos con timestamp vencen a copias locales antiguas sin timestamp).
+ */
+export const mergeCollectionBidirectionalWithStats = <T extends SyncableRecord>(
+  localItems: T[],
+  remoteItems: T[]
+): BidirectionalMergeResult<T> => {
+  const merged = new Map<string, T>();
+  const remoteIds = new Set<string>();
+  const localIds = new Set<string>();
+
+  for (const r of remoteItems) {
+    if (r && r.id) {
+      merged.set(r.id, r);
+      remoteIds.add(r.id);
+    }
+  }
+
+  let localOnlyAdded = 0;
+  let localWins = 0;
+  let remoteWins = 0;
+
+  for (const l of localItems) {
+    if (!l || !l.id) continue;
+    localIds.add(l.id);
+    const existingRemote = merged.get(l.id);
+    if (!existingRemote) {
+      merged.set(l.id, l);
+      localOnlyAdded += 1;
+      continue;
+    }
+
+    const remoteTs = getEffectiveTimestamp(existingRemote);
+    const localTs = getEffectiveTimestamp(l);
+
+    if (remoteTs > localTs && remoteTs > 0) {
+      merged.set(l.id, existingRemote);
+      remoteWins += 1;
+    } else if (localTs > remoteTs) {
+      merged.set(l.id, l);
+      localWins += 1;
+    } else {
+      // Mismo timestamp (o ambos sin marca temporal): priorizar estado local para no perder ediciones sin sellar
+      merged.set(l.id, l);
+    }
+  }
+
+  let remoteOnlyAdded = 0;
+  for (const id of remoteIds) {
+    if (!localIds.has(id)) {
+      remoteOnlyAdded += 1;
+    }
+  }
+
+  return {
+    merged: Array.from(merged.values()),
+    localOnlyAdded,
+    remoteOnlyAdded,
+    localWins,
+    remoteWins,
+  };
+};

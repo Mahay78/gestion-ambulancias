@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   compactTombstones,
   filterActiveItems,
+  mergeCollectionBidirectionalWithStats,
   mergeCollectionById,
   stampEntityUpdate,
 } from '../syncMerge';
@@ -61,5 +62,30 @@ describe('syncMerge LWW and tombstones', () => {
   it('stamps entity updatedAt ISO timestamp', () => {
     const stamped = stampEntityUpdate({ id: 'x', label: 'test' }, '2026-12-08T10:00:00.000Z');
     expect(stamped.updatedAt).toBe('2026-12-08T10:00:00.000Z');
+  });
+
+  it('merges local and remote collections bidirectionally without losing records and reports accurate stats', () => {
+    const local: Array<{ id: string; name: string; updatedAt?: string }> = [
+      { id: 'seed-untouched', name: 'DefaultSeed' },
+      { id: 'edited-local', name: 'LocalFresh', updatedAt: '2026-12-21T10:00:00.000Z' },
+      { id: 'created-offline', name: 'OfflineWorkOrder', updatedAt: '2026-12-21T10:05:00.000Z' },
+    ];
+    const remote: Array<{ id: string; name: string; updatedAt?: string }> = [
+      { id: 'seed-untouched', name: 'EditedInCloud', updatedAt: '2026-12-20T09:00:00.000Z' },
+      { id: 'edited-local', name: 'CloudOlder', updatedAt: '2026-12-20T08:00:00.000Z' },
+      { id: 'created-colleague', name: 'ColleagueChecklist', updatedAt: '2026-12-21T09:30:00.000Z' },
+    ];
+
+    const res = mergeCollectionBidirectionalWithStats(local, remote);
+    const byId = new Map(res.merged.map((m) => [m.id, m.name]));
+
+    expect(byId.get('seed-untouched')).toBe('EditedInCloud');
+    expect(byId.get('edited-local')).toBe('LocalFresh');
+    expect(byId.get('created-offline')).toBe('OfflineWorkOrder');
+    expect(byId.get('created-colleague')).toBe('ColleagueChecklist');
+    expect(res.localOnlyAdded).toBe(1);
+    expect(res.remoteOnlyAdded).toBe(1);
+    expect(res.localWins).toBe(1);
+    expect(res.remoteWins).toBe(1);
   });
 });

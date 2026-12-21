@@ -72,6 +72,8 @@ import {
   pullFleetStateFromFirebase,
   subscribeFleetRealtime,
   ensureFirebaseAuthSession,
+  getFirebaseAuthDiagnostics,
+  isFirebaseStaffAuthenticated,
   onFirebaseAuthChanged,
   signInFirebaseWithEmail,
   signOutFirebase,
@@ -140,6 +142,7 @@ import {
 import {
   loadPendingSyncKeys,
   savePendingSyncKeys,
+  mergeCollectionBidirectionalWithStats,
   mergeCollectionById,
   filterActiveItems,
   stampEntityUpdate,
@@ -267,6 +270,17 @@ type ActiveTab =
 
 const AUTH_SESSION_KEY = `${STORAGE_KEY}_authenticated`;
 const AUTH_MODE_KEY = `${STORAGE_KEY}_auth_mode`;
+const HAD_LOCAL_WORK_KEY = `${STORAGE_KEY}_had_local_mode`;
+const ALL_FLEET_COLLECTION_KEYS: FleetCollectionKey[] = [
+  'ambulances',
+  'workshops',
+  'preventiveSchedules',
+  'checklists',
+  'workOrders',
+  'spareParts',
+  'stockMovements',
+  'auditLogs',
+];
 
 export function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
@@ -320,6 +334,10 @@ export function App() {
   const [showPinModal, setShowPinModal] = useState<boolean>(false);
   const [useFirebaseEmailLogin, setUseFirebaseEmailLogin] = useState<boolean>(true);
   const [firebaseEmail, setFirebaseEmail] = useState<string>('');
+  const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(() => {
+    const diag = getFirebaseAuthDiagnostics();
+    return diag.signedIn && !diag.isAnonymous ? diag.email : null;
+  });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [showAiModal, setShowAiModal] = useState<boolean>(false);
   const [showBreakdownReportModal, setShowBreakdownReportModal] =
@@ -1255,7 +1273,7 @@ export function App() {
     };
   }, []);
 
-  // Vigilar cambios de sesión de Firebase Auth cuando el usuario inició sesión con Email
+  // Vigilar cambios de sesión de Firebase Auth (y mantener actualizado el correo conectado)
   useEffect(() => {
     if (!isAuthenticated || !cloudConfig.enabled || !isOnline) return;
     let authMode: string | null = null;
@@ -1265,24 +1283,27 @@ export function App() {
     } catch {
       authMode = null;
     }
-    if (authMode !== 'firebase') return;
 
     const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
     const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
     let sawSignedIn = false;
     const unsubscribe = onFirebaseAuthChanged(
       (user) => {
-        if (user && !user.isAnonymous) {
+        if (user && !user.isAnonymous && user.email) {
           sawSignedIn = true;
-        } else if (sawSignedIn && !user) {
-          setIsAuthenticated(false);
-          try {
-            sessionStorage.removeItem(AUTH_SESSION_KEY);
-            localStorage.removeItem(AUTH_SESSION_KEY);
-            sessionStorage.removeItem(AUTH_MODE_KEY);
-            localStorage.removeItem(AUTH_MODE_KEY);
-          } catch {
-            // ignorar
+          setFirebaseUserEmail(user.email);
+        } else {
+          setFirebaseUserEmail(null);
+          if (authMode === 'firebase' && sawSignedIn && !user) {
+            setIsAuthenticated(false);
+            try {
+              sessionStorage.removeItem(AUTH_SESSION_KEY);
+              localStorage.removeItem(AUTH_SESSION_KEY);
+              sessionStorage.removeItem(AUTH_MODE_KEY);
+              localStorage.removeItem(AUTH_MODE_KEY);
+            } catch {
+              // ignorar
+            }
           }
         }
       },
@@ -3021,13 +3042,17 @@ export function App() {
     patch: Partial<Pick<Ambulance, 'bodyDamages' | 'tires' | 'batteries'>>
   ) => {
     setAmbulances((prev) =>
-      prev.map((a) => (a.id === ambulanceId ? { ...a, ...patch } : a))
+      prev.map((a) =>
+        a.id === ambulanceId ? stampEntityUpdate({ ...a, ...patch }) : a
+      )
     );
   };
 
   const handleUpdateBoardTasks = (ambulanceId: string, tasks: BoardTask[]) => {
     setAmbulances((prev) =>
-      prev.map((a) => (a.id === ambulanceId ? { ...a, boardTasks: tasks } : a))
+      prev.map((a) =>
+        a.id === ambulanceId ? stampEntityUpdate({ ...a, boardTasks: tasks }) : a
+      )
     );
   };
 
@@ -3491,6 +3516,211 @@ export function App() {
     }
   };
 
+  /**
+   * Fusión bidireccional sin pérdida (Local ↔ Nube):
+   * Descarga lo último de Firebase, fusiona cada colección por ID con Last-Write-Wins
+   * conservando TODOS los registros locales nuevos y TODOS los remotos nuevos,
+   * actualiza el estado local y vuelve a subir el resultado unificado a Firebase.
+   */
+  const handleMergeLocalAndCloud = async (): Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    if (!isOnline) {
+      const err = 'Sin conexión a internet. Conéctate para fusionar local y nube.';
+      setFirebaseStatusMsg(`⚠️ ${err}`);
+      return { ok: false, error: err };
+    }
+    const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+    if (!isFirebaseStaffAuthenticated(pid, key)) {
+      const err =
+        'Estás en modo Clave Local. Conecta tu Cuenta Flota (Email y contraseña) aquí abajo para fusionar tus cambios locales con la nube.';
+      setFirebaseStatusMsg(`⚠️ ${err}`);
+      return { ok: false, error: err };
+    }
+
+    setIsSyncingFirebase(true);
+    setFirebaseStatusMsg('🔄 Fusionando datos locales con la nube sin perder cambios...');
+
+    const pullRes = await pullFleetStateFromFirebase(pid, key);
+    const cloudIsEmpty =
+      !pullRes.ok && Boolean(pullRes.error?.includes('Aún no hay datos'));
+
+    if (!pullRes.ok && !cloudIsEmpty) {
+      setIsSyncingFirebase(false);
+      const err = pullRes.error || 'No se pudo leer la nube de Firebase.';
+      setFirebaseStatusMsg(`⚠️ ${err}`);
+      return { ok: false, error: err };
+    }
+
+    const remote = pullRes.data || {};
+    const remoteAmbs = Array.isArray(remote.ambulances)
+      ? hydrateAmbulancesWithFullFleet(remote.ambulances as Ambulance[])
+      : [];
+    const remoteWorkshops = Array.isArray(remote.workshops)
+      ? (remote.workshops as ExternalWorkshop[])
+      : [];
+    const remoteSchedules = Array.isArray(remote.preventiveSchedules)
+      ? (remote.preventiveSchedules as PreventiveSchedule[])
+      : [];
+    const remoteChecklists = Array.isArray(remote.checklists)
+      ? (remote.checklists as FleetChecklist[])
+      : [];
+    const remoteWorkOrders = Array.isArray(remote.workOrders)
+      ? hydrateWorkOrders(remote.workOrders as WorkOrder[])
+      : [];
+    const remoteParts = Array.isArray(remote.spareParts)
+      ? hydrateSpareParts(remote.spareParts as SparePart[])
+      : [];
+    const remoteMovements = Array.isArray(remote.stockMovements)
+      ? (remote.stockMovements as StockMovement[])
+      : [];
+    const remoteAudit = Array.isArray(remote.auditLogs)
+      ? (remote.auditLogs as AuditLogEntry[])
+      : [];
+
+    const ambMerge = mergeCollectionBidirectionalWithStats(ambulances, remoteAmbs);
+    const mergedAmbs = mergePreservingLocalDocFiles(ambMerge.merged, ambulances);
+    const wsMerge = mergeCollectionBidirectionalWithStats(workshops, remoteWorkshops);
+    const schedMerge = mergeCollectionBidirectionalWithStats(
+      preventiveSchedules,
+      remoteSchedules
+    );
+    const chkMerge = mergeCollectionBidirectionalWithStats(checklists, remoteChecklists);
+    const woMerge = mergeCollectionBidirectionalWithStats(workOrders, remoteWorkOrders);
+    const partMerge = mergeCollectionBidirectionalWithStats(spareParts, remoteParts);
+    const movMerge = mergeCollectionBidirectionalWithStats(
+      stockMovements,
+      remoteMovements
+    );
+    const auditMerge = mergeCollectionBidirectionalWithStats(auditLogs, remoteAudit);
+
+    const totalLocalOnly =
+      ambMerge.localOnlyAdded +
+      wsMerge.localOnlyAdded +
+      schedMerge.localOnlyAdded +
+      chkMerge.localOnlyAdded +
+      woMerge.localOnlyAdded +
+      partMerge.localOnlyAdded +
+      movMerge.localOnlyAdded;
+    const totalRemoteOnly =
+      ambMerge.remoteOnlyAdded +
+      wsMerge.remoteOnlyAdded +
+      schedMerge.remoteOnlyAdded +
+      chkMerge.remoteOnlyAdded +
+      woMerge.remoteOnlyAdded +
+      partMerge.remoteOnlyAdded +
+      movMerge.remoteOnlyAdded;
+    const totalLocalWins =
+      ambMerge.localWins +
+      wsMerge.localWins +
+      schedMerge.localWins +
+      chkMerge.localWins +
+      woMerge.localWins +
+      partMerge.localWins +
+      movMerge.localWins;
+    const totalRemoteWins =
+      ambMerge.remoteWins +
+      wsMerge.remoteWins +
+      schedMerge.remoteWins +
+      chkMerge.remoteWins +
+      woMerge.remoteWins +
+      partMerge.remoteWins +
+      movMerge.remoteWins;
+
+    const mergedAuditTrimmed = auditMerge.merged.slice(0, 400);
+
+    // Aplicar estado unificado en local sin disparar doble push del efecto automático
+    isApplyingRemoteRef.current = true;
+    ambulancesRef.current = mergedAmbs;
+    checklistsRef.current = chkMerge.merged;
+    setAmbulances(mergedAmbs);
+    setWorkshops(wsMerge.merged);
+    setPreventiveSchedules(schedMerge.merged);
+    setChecklists(chkMerge.merged);
+    setWorkOrders(woMerge.merged);
+    setSpareParts(partMerge.merged);
+    setStockMovements(movMerge.merged);
+    setAuditLogs(mergedAuditTrimmed);
+
+    const nowIso = new Date().toISOString();
+    const pushRes = await pushFleetStateToFirebase(
+      {
+        updatedAt: nowIso,
+        updatedByRole: activeActorLabel,
+        ambulances: mergedAmbs,
+        workshops: wsMerge.merged,
+        preventiveSchedules: schedMerge.merged,
+        checklists: chkMerge.merged,
+        workOrders: woMerge.merged,
+        spareParts: partMerge.merged,
+        stockMovements: movMerge.merged,
+        auditLogs: mergedAuditTrimmed,
+      },
+      pid,
+      key
+    );
+
+    setIsSyncingFirebase(false);
+    if (pushRes.ok) {
+      dirtyKeysRef.current.clear();
+      savePendingSyncKeys([]);
+      setPendingSyncKeys([]);
+      try {
+        localStorage.removeItem(HAD_LOCAL_WORK_KEY);
+      } catch {
+        // ignorar
+      }
+      setRealtimeLive(true);
+      const next = { ...cloudConfig, lastSyncedAt: nowIso };
+      setCloudConfig(next);
+      saveCloudSyncConfig(next);
+
+      const summary = `✅ Fusión Local ↔ Nube completada (${new Date(nowIso).toLocaleTimeString('es-ES')}): +${totalLocalOnly} locales subidos, +${totalRemoteOnly} de la nube traídos (${totalLocalWins} mejoras locales / ${totalRemoteWins} de la nube conservadas).`;
+      setFirebaseStatusMsg(
+        pushRes.warning ? `${summary} • ⚠️ ${pushRes.warning}` : summary
+      );
+      return { ok: true, message: summary };
+    }
+
+    const err = pushRes.error || 'Error al subir el resultado fusionado a Firebase.';
+    recordAppError('FirebaseMergePush', err);
+    setFirebaseStatusMsg(`⚠️ Datos fusionados en local, pero fallo al subir: ${err}`);
+    return { ok: false, error: err };
+  };
+
+  /**
+   * Permite pasar de modo Clave Local a sesión Online (Cuenta Flota Email)
+   * directamente desde Backup y Nube y fusionar inmediatamente sin perder nada.
+   */
+  const handleConnectFirebaseAndMerge = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+    const authRes = await signInFirebaseWithEmail(email, password, pid, key);
+    if (!authRes.ok) {
+      const err = authRes.error || 'Credenciales de Cuenta Flota incorrectas.';
+      setFirebaseStatusMsg(`⚠️ ${err}`);
+      return { ok: false, error: err };
+    }
+
+    setFirebaseUserEmail(authRes.user?.email || email.trim());
+    try {
+      sessionStorage.setItem(AUTH_MODE_KEY, 'firebase');
+      if (rememberDevice) {
+        localStorage.setItem(AUTH_MODE_KEY, 'firebase');
+      }
+    } catch {
+      // ignorar
+    }
+
+    return handleMergeLocalAndCloud();
+  };
+
   const { pizarraBadgeCount, criticalUnitsCount } = useMemo(() => {
     const todayStr = getLocalDateString();
     let totalTodos = 0;
@@ -3661,6 +3891,36 @@ export function App() {
         saveActiveManagerId(null);
       }
       const modeValue = signedInFirebaseEmail ? 'firebase' : 'local';
+      if (signedInFirebaseEmail) {
+        setFirebaseUserEmail(firebaseEmail.trim());
+        let hadLocalMode = false;
+        try {
+          hadLocalMode = localStorage.getItem(HAD_LOCAL_WORK_KEY) === 'true';
+        } catch {
+          hadLocalMode = false;
+        }
+        if (hadLocalMode) {
+          ALL_FLEET_COLLECTION_KEYS.forEach((k) => dirtyKeysRef.current.add(k));
+          const allDirty = Array.from(dirtyKeysRef.current);
+          savePendingSyncKeys(allDirty);
+          setPendingSyncKeys(allDirty);
+          setFirebaseStatusMsg(
+            '🔄 Detectados cambios previos en modo local: fusionando automáticamente con Firebase sin perder datos...'
+          );
+          try {
+            localStorage.removeItem(HAD_LOCAL_WORK_KEY);
+          } catch {
+            // ignorar
+          }
+        }
+      } else {
+        setFirebaseUserEmail(null);
+        try {
+          localStorage.setItem(HAD_LOCAL_WORK_KEY, 'true');
+        } catch {
+          // ignorar
+        }
+      }
       setAuthFailedAttempts(0);
       setAuthLockUntil(0);
       setIsAuthenticated(true);
@@ -4789,6 +5049,10 @@ export function App() {
             onDownloadJsonBackup={handleDownloadJsonBackup}
             onImportJsonBackup={handleImportJsonBackup}
             onRestoreAutoBackup={handleRestoreAutoBackup}
+            firebaseUserEmail={firebaseUserEmail}
+            pendingSyncCount={pendingSyncKeys.length}
+            onMergeLocalAndCloud={handleMergeLocalAndCloud}
+            onConnectFirebaseAndMerge={handleConnectFirebaseAndMerge}
             onPushToFirebase={handlePushToFirebase}
             onPullFromFirebase={handlePullFromFirebase}
             onSaveSharedDriveConfig={(webhookUrl, secretToken) =>

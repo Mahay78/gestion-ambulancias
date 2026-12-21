@@ -41,6 +41,7 @@ import {
   History,
   KeyRound,
   Lock,
+  RefreshCw,
   RotateCcw,
   Upload,
   X,
@@ -52,6 +53,8 @@ interface BackupAndSyncModalProps {
   cloudConfig: CloudSyncConfig;
   firebaseStatusMsg: string;
   isSyncingFirebase: boolean;
+  firebaseUserEmail?: string | null;
+  pendingSyncCount?: number;
   driveWebhookUrl: string;
   onDriveWebhookUrlChange: (url: string) => void;
   driveSecretToken: string;
@@ -66,6 +69,15 @@ interface BackupAndSyncModalProps {
   onDownloadJsonBackup: () => void;
   onImportJsonBackup: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onRestoreAutoBackup: () => void;
+  onMergeLocalAndCloud?: () => Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  onConnectFirebaseAndMerge?: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onPushToFirebase: () => void;
   onPullFromFirebase: () => void;
   onSaveSharedDriveConfig?: (
@@ -106,6 +118,8 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   cloudConfig,
   firebaseStatusMsg,
   isSyncingFirebase,
+  firebaseUserEmail,
+  pendingSyncCount = 0,
   driveWebhookUrl,
   onDriveWebhookUrlChange,
   driveSecretToken,
@@ -120,6 +134,8 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   onDownloadJsonBackup,
   onImportJsonBackup,
   onRestoreAutoBackup,
+  onMergeLocalAndCloud,
+  onConnectFirebaseAndMerge,
   onPushToFirebase,
   onPullFromFirebase,
   onSaveSharedDriveConfig,
@@ -134,6 +150,9 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   const [showDriveToken, setShowDriveToken] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [connectEmail, setConnectEmail] = useState('');
+  const [connectPassword, setConnectPassword] = useState('');
+  const [isConnectingCloud, setIsConnectingCloud] = useState(false);
 
   const autoSnap = loadAutoBackupSnapshot();
   const customPinSet = hasCustomManagerPin();
@@ -266,8 +285,8 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
             </a>
           </div>
 
-          <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
-            <div className="flex items-center justify-between text-[11px]">
+          <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
               <span className="font-semibold text-slate-700">
                 Proyecto Firebase:{' '}
                 <strong className="font-mono text-slate-900">
@@ -282,6 +301,99 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
               )}
             </div>
 
+            {/* Estado de sesión Local vs Online */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {firebaseUserEmail ? (
+                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                  🟢 Sesión Online activa ({firebaseUserEmail})
+                </span>
+              ) : (
+                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                  🟠 Modo Clave Local (cambios guardados solo en este dispositivo)
+                </span>
+              )}
+              {pendingSyncCount > 0 && (
+                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                  ⏳ {pendingSyncCount} colección(es) pendientes de subir
+                </span>
+              )}
+            </div>
+
+            {/* Si está en modo Clave Local, permitir conectar Cuenta Flota y fusionar aquí mismo sin perder nada */}
+            {!firebaseUserEmail && onConnectFirebaseAndMerge && (
+              <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 space-y-2">
+                <p className="text-[11px] text-blue-950 font-semibold leading-snug">
+                  Conecta tu <strong>Cuenta Flota (Email)</strong> aquí para subir y fusionar tus cambios locales con la nube sin perder ningún dato:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <input
+                    type="email"
+                    value={connectEmail}
+                    onChange={(e) => setConnectEmail(e.target.value)}
+                    placeholder="Correo Cuenta Flota"
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-[11px]"
+                  />
+                  <input
+                    type="password"
+                    value={connectPassword}
+                    onChange={(e) => setConnectPassword(e.target.value)}
+                    placeholder="Contraseña Firebase"
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-[11px]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    isSyncingFirebase ||
+                    isConnectingCloud ||
+                    !connectEmail.trim() ||
+                    !connectPassword
+                  }
+                  onClick={async () => {
+                    setIsConnectingCloud(true);
+                    const res = await onConnectFirebaseAndMerge(
+                      connectEmail.trim(),
+                      connectPassword
+                    );
+                    setIsConnectingCloud(false);
+                    if (res.ok) {
+                      setConnectPassword('');
+                    }
+                  }}
+                  className="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      isConnectingCloud || isSyncingFirebase ? 'animate-spin' : ''
+                    }`}
+                  />
+                  {isConnectingCloud
+                    ? 'Conectando y fusionando...'
+                    : 'Conectar Cuenta Flota y Fusionar (Local ↔ Nube)'}
+                </button>
+              </div>
+            )}
+
+            {/* Botón recomendado: Fusión bidireccional sin pérdida */}
+            {firebaseUserEmail && onMergeLocalAndCloud && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  disabled={isSyncingFirebase}
+                  onClick={() => void onMergeLocalAndCloud()}
+                  className="w-full py-2.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5 shadow-sm"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isSyncingFirebase ? 'animate-spin' : ''}`}
+                  />
+                  Sincronizar y Fusionar (Local ↔ Nube sin perder nada)
+                </button>
+                <p className="text-[10px] text-slate-500">
+                  Combina tus cambios locales con los de Firebase quedándose con lo más reciente de cada lado y actualiza ambos automáticamente.
+                </p>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
@@ -290,7 +402,7 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
                 className="py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Subir Datos a Firebase
+                Forzar Subida (Local → Nube)
               </button>
               <button
                 type="button"
