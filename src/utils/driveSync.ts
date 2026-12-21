@@ -27,6 +27,30 @@ export const saveDriveSecretToken = (token: string): void => {
   }
 };
 
+const TOKEN_ALPHABET =
+  'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+/**
+ * Genera un token secreto aleatorio fuerte (32 caracteres sin símbolos ambiguos)
+ * listo para usar como AMBUFLEET_SECRET_TOKEN en Google Apps Script.
+ */
+export const generateDriveSecretToken = (length = 32): string => {
+  const safeLen = Math.max(24, Math.min(64, Math.floor(length)));
+  const bytes = new Uint8Array(safeLen);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < safeLen; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let out = '';
+  for (let i = 0; i < safeLen; i++) {
+    out += TOKEN_ALPHABET[bytes[i] % TOKEN_ALPHABET.length];
+  }
+  return out;
+};
+
 export const getSavedDriveFolderUrl = (): string => {
   try {
     return (

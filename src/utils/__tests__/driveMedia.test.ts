@@ -9,7 +9,11 @@ import {
   resolveDriveMediaSrc,
   uploadDataUrlToDriveHardDrive,
 } from '../driveMedia';
-import { saveDriveSecretToken, saveDriveWebhookUrl } from '../driveSync';
+import {
+  generateDriveSecretToken,
+  saveDriveSecretToken,
+  saveDriveWebhookUrl,
+} from '../driveSync';
 
 const SAMPLE_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=';
 const SAMPLE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB=';
@@ -166,5 +170,15 @@ describe('Google Drive Hard Drive media layer (gdrive://)', () => {
     );
 
     expect(await resolveDriveMediaSrc('gdrive://missingFile000')).toBeNull();
+  });
+
+  it('generates strong alphanumeric Drive secret tokens with safe length bounds', () => {
+    const t1 = generateDriveSecretToken();
+    const t2 = generateDriveSecretToken();
+    expect(t1).toHaveLength(32);
+    expect(t2).toHaveLength(32);
+    expect(t1).not.toBe(t2);
+    expect(/^[A-Za-z0-9]+$/.test(t1)).toBe(true);
+    expect(generateDriveSecretToken(8)).toHaveLength(24);
   });
 });

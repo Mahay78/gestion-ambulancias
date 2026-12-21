@@ -19,19 +19,27 @@ import { DEFAULT_FIREBASE_CONFIG } from '../../utils/firebaseSync';
 import { hasCustomManagerPin, updateManagerPin } from '../../utils/security';
 import {
   backupFleetJsonToGoogleDrive,
+  generateDriveSecretToken,
   openGoogleDriveFolder,
   saveDriveSecretToken,
   saveDriveWebhookUrl,
 } from '../../utils/driveSync';
+import driveScriptSource from '../../../GOOGLE_DRIVE_SCRIPT.gs?raw';
 import { exportFleetAndStockToCSV } from '../../utils/shareAndPrint';
 import { getLocalDateString } from '../../utils/dateUtils';
 import {
+  Check,
   Cloud,
+  Copy,
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FolderOpen,
   HardDrive,
   History,
+  KeyRound,
   Lock,
   RotateCcw,
   Upload,
@@ -68,6 +76,30 @@ interface BackupAndSyncModalProps {
   onClose: () => void;
 }
 
+const copyToClipboard = async (text: string): Promise<boolean> => {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback textarea
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+};
+
 export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   currentRole,
   storageStats,
@@ -99,6 +131,9 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
   const [driveStatusMsg, setDriveStatusMsg] = useState('');
   const [isUploadingDrive, setIsUploadingDrive] = useState(false);
   const [isSyncingDriveCfg, setIsSyncingDriveCfg] = useState(false);
+  const [showDriveToken, setShowDriveToken] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
 
   const autoSnap = loadAutoBackupSnapshot();
   const customPinSet = hasCustomManagerPin();
@@ -346,7 +381,7 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
           <p className="text-[11px] text-slate-500">
             Con el Token Secreto activo (<code className="font-mono">AMBUFLEET_SECRET_TOKEN</code> en Apps Script), todas las fotos, firmas y documentos se guardan en Drive (referencia ligera <code className="font-mono">gdrive://</code> en Firestore) con caché instantánea en tu dispositivo.
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
                 driveWebhookUrl.trim() && driveSecretToken.trim()
@@ -356,21 +391,132 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
             >
               {driveWebhookUrl.trim() && driveSecretToken.trim()
                 ? '✅ Disco Duro Drive Activo (fotos fuera de Firestore)'
-                : '⚠️ Introduce el Token Secreto para activar el Disco Duro Drive'}
+                : '⚠️ Falta configurar el Token Secreto (solo 1 vez)'}
             </span>
           </div>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              value={driveSecretToken}
-              onChange={(e) => {
-                onDriveSecretTokenChange(e.target.value);
-                saveDriveSecretToken(e.target.value);
-                setDriveStatusMsg('');
+
+          {/* Botonera rápida de configuración en 1 clic (solo se hace 1 vez) */}
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={isSyncingDriveCfg}
+              onClick={async () => {
+                if (
+                  driveSecretToken.trim() &&
+                  !window.confirm(
+                    'Ya hay un token configurado. ¿Generar uno nuevo? (Tendrás que actualizar AMBUFLEET_SECRET_TOKEN en Apps Script.)'
+                  )
+                ) {
+                  return;
+                }
+                const fresh = generateDriveSecretToken(32);
+                onDriveSecretTokenChange(fresh);
+                saveDriveSecretToken(fresh);
+                setShowDriveToken(true);
+                const copied = await copyToClipboard(fresh);
+                if (copied) {
+                  setCopiedToken(true);
+                  setTimeout(() => setCopiedToken(false), 2500);
+                }
+                if (cloudConfig.enabled && onSaveSharedDriveConfig) {
+                  setIsSyncingDriveCfg(true);
+                  const res = await onSaveSharedDriveConfig(driveWebhookUrl, fresh);
+                  setIsSyncingDriveCfg(false);
+                  if (res.ok) {
+                    setDriveStatusMsg(
+                      `✅ Clave generada, guardada para todo el equipo${copied ? ' y copiada al portapapeles' : ''}. Pégala en Apps Script → AMBUFLEET_SECRET_TOKEN.`
+                    );
+                    return;
+                  }
+                }
+                setDriveStatusMsg(
+                  `✅ Clave generada${copied ? ' y copiada al portapapeles' : ''}. Pégala en Apps Script → AMBUFLEET_SECRET_TOKEN.`
+                );
               }}
-              placeholder="Token Secreto Drive/Email"
-              className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px] font-mono"
-            />
+              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Generar clave automática
+            </button>
+            <button
+              type="button"
+              disabled={!driveSecretToken.trim()}
+              onClick={async () => {
+                const ok = await copyToClipboard(driveSecretToken.trim());
+                if (ok) {
+                  setCopiedToken(true);
+                  setDriveStatusMsg('✅ Clave copiada al portapapeles.');
+                  setTimeout(() => setCopiedToken(false), 2000);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 text-[11px] font-bold flex items-center gap-1"
+            >
+              {copiedToken ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedToken ? 'Clave copiada' : 'Copiar clave'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyToClipboard(driveScriptSource);
+                if (ok) {
+                  setCopiedScript(true);
+                  setDriveStatusMsg(
+                    '✅ Código de GOOGLE_DRIVE_SCRIPT.gs copiado. Pégalo en script.google.com y publica una Nueva versión.'
+                  );
+                  setTimeout(() => setCopiedScript(false), 2500);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold flex items-center gap-1"
+            >
+              {copiedScript ? (
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedScript ? 'Código copiado' : 'Copiar código Drive'}
+            </button>
+            <a
+              href="https://script.google.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Apps Script
+            </a>
+          </div>
+
+          <div className="flex gap-2">
+            <div className="relative flex-1 flex items-center">
+              <input
+                type={showDriveToken ? 'text' : 'password'}
+                value={driveSecretToken}
+                onChange={(e) => {
+                  onDriveSecretTokenChange(e.target.value);
+                  saveDriveSecretToken(e.target.value);
+                  setDriveStatusMsg('');
+                }}
+                placeholder="Token Secreto Drive/Email"
+                className="w-full pl-3 pr-8 py-2 rounded-lg border border-slate-300 bg-slate-50 text-[11px] font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowDriveToken((v) => !v)}
+                className="absolute right-2 text-slate-400 hover:text-slate-700"
+                title={showDriveToken ? 'Ocultar clave' : 'Mostrar clave'}
+                aria-label={showDriveToken ? 'Ocultar clave' : 'Mostrar clave'}
+              >
+                {showDriveToken ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
             {cloudConfig.enabled && onSaveSharedDriveConfig && (
               <button
                 type="button"
@@ -444,6 +590,22 @@ export const BackupAndSyncModal: React.FC<BackupAndSyncModalProps> = ({
               Subir a Drive
             </button>
           </div>
+          <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <summary className="cursor-pointer font-bold text-slate-700 select-none">
+              ¿Primera vez? Guía rápida de activación (60 s, solo 1 vez)
+            </summary>
+            <ol className="mt-1.5 list-decimal pl-4 space-y-1">
+              <li>
+                Pulsa <strong>Generar clave automática</strong> (se guarda para todo el equipo y se copia sola).
+              </li>
+              <li>
+                Pulsa <strong>Copiar código Drive</strong> y abre <strong>Apps Script</strong> con <code className="font-mono">flotaambulz@gmail.com</code>: pega el código, añade <code className="font-mono">AMBUFLEET_SECRET_TOKEN</code> en <em>Configuración del proyecto → Propiedades de secuencia de comandos</em> con la clave copiada, y pulsa <strong>Implementar → Gestionar implementaciones → Editar → Nueva versión</strong>.
+              </li>
+              <li>
+                Pulsa <strong>Subir a Drive</strong> arriba para verificar que responde en verde. ¡Listo para siempre!
+              </li>
+            </ol>
+          </details>
           {driveStatusMsg && (
             <p className="text-[11px] font-semibold text-slate-700 break-all">
               {driveStatusMsg}
