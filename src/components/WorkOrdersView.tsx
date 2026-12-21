@@ -1028,6 +1028,22 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                                 </button>
                               );
                             })}
+                            {selectedWo.status !== 'Cerrada' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCloseNote(
+                                    selectedWo.workshopReport?.trim() ||
+                                      'Solucionado en el momento sin necesidad de taller externo.'
+                                  );
+                                  setConfirmCloseWo(selectedWo);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-emerald-500 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition shadow-xs"
+                                title="Cerrar esta orden ahora mismo porque se solucionó en el momento sin ir a taller"
+                              >
+                                ⚡ Solucionado sin taller
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -2060,9 +2076,22 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Informe / nota final de cierre (opcional)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                <label className="font-bold text-slate-700">
+                  Informe / nota final de cierre (opcional)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCloseNote(
+                      'Solucionado en el momento sin necesidad de taller externo.'
+                    )
+                  }
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200"
+                >
+                  ⚡ Sin taller (0 €)
+                </button>
+              </div>
               <textarea
                 rows={3}
                 value={closeNote}
@@ -2084,9 +2113,15 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                 type="button"
                 onClick={() => {
                   const trimmed = closeNote.trim();
+                  const isNoWorkshop =
+                    trimmed.toLowerCase().includes('sin necesidad de taller') ||
+                    trimmed.toLowerCase().includes('sin taller');
                   if (trimmed && trimmed !== (confirmCloseWo.workshopReport || '')) {
                     onUpdateWorkOrderDetails(confirmCloseWo.id, {
                       workshopReport: trimmed,
+                      ...(isNoWorkshop
+                        ? { warranty: 'Sin taller (resuelto en el momento)' }
+                        : {}),
                     });
                   }
                   onUpdateWorkOrderStatus(confirmCloseWo.id, 'Cerrada');

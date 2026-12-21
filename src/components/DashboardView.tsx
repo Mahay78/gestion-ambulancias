@@ -51,6 +51,11 @@ interface DashboardViewProps {
       | 'parts'
   ) => void;
   onCreateWorkOrderFromChecklist: (checklist: FleetChecklist) => void;
+  onCloseChecklistReport?: (
+    checklistId: string,
+    resolution: string,
+    markAmbulanceAvailable: boolean
+  ) => void;
   onOpenBreakdownReport?: () => void;
 }
 
@@ -62,6 +67,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   spareParts,
   onNavigate,
   onCreateWorkOrderFromChecklist,
+  onCloseChecklistReport,
   onOpenBreakdownReport,
 }) => {
   const availableCount = ambulances.filter((a) => a.status === 'Disponible').length;
@@ -712,13 +718,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
 
                       {chk.workshopStatus === 'Pendiente de Asignar Taller' ? (
-                        <button
-                          onClick={() => onCreateWorkOrderFromChecklist(chk)}
-                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition flex items-center gap-1.5"
-                        >
-                          <Wrench className="w-3.5 h-3.5" />
-                          Crear Orden Externa
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {onCloseChecklistReport && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onCloseChecklistReport(
+                                  chk.id,
+                                  'Solucionado en el momento sin ir a taller.',
+                                  true
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition flex items-center gap-1.5"
+                              title="Cerrar este parte directamente porque se solucionó sin taller"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Solucionado sin taller
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onCreateWorkOrderFromChecklist(chk)}
+                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition flex items-center gap-1.5"
+                          >
+                            <Wrench className="w-3.5 h-3.5" />
+                            Crear Orden Externa
+                          </button>
+                        </div>
                       ) : (
                         <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />

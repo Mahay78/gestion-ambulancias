@@ -328,6 +328,11 @@ interface PizarraViewProps {
       partsToAttach?: PizarraPartDraft[];
     }
   ) => { id: string; code: string; appended: boolean } | null | void;
+  onResolveItemsInPlace?: (
+    ambulanceId: string,
+    items: PizarraTodoItem[],
+    resolutionNote: string
+  ) => void;
   onUpdateWorkOrderStatus?: (woId: string, status: WorkOrderStatus) => void;
   onAddPartToWorkOrder?: (woId: string, partId: string, quantity: number) => void;
   onCloseChecklistReport?: (
@@ -360,6 +365,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   onUpdateBoardTasks,
   onRestockFromPizarra,
   onSendSelectedBreakdownsToWorkOrder,
+  onResolveItemsInPlace,
   onUpdateWorkOrderStatus,
   onAddPartToWorkOrder,
   onCloseChecklistReport,
@@ -373,6 +379,10 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   const [selectedAmbId, setSelectedAmbId] = useState<string>(
     initialSelectedAmbulanceId || ambulances[0]?.id || ''
   );
+  const [resolvingInPlace, setResolvingInPlace] = useState<{
+    items: PizarraTodoItem[];
+    note: string;
+  } | null>(null);
 
   useEffect(() => {
     if (initialSelectedAmbulanceId) {
@@ -1158,6 +1168,32 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                                 </button>
                               );
                             })}
+                            {(onCloseWorkOrderWithDetails || onCloseWorkOrder) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const note =
+                                    'Solucionado en el momento sin necesidad de ir a taller externo.';
+                                  if (onCloseWorkOrderWithDetails) {
+                                    onCloseWorkOrderWithDetails(
+                                      wo.id,
+                                      note,
+                                      'Sin taller (resuelto en el momento)',
+                                      true
+                                    );
+                                  } else if (onCloseWorkOrder) {
+                                    onCloseWorkOrder(wo.id);
+                                  }
+                                  setSentWoNotice({
+                                    text: `✅ ${wo.code} cerrada como solucionada en el momento (sin taller).`,
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold border border-emerald-400 bg-emerald-600 hover:bg-emerald-700 text-white transition"
+                                title="Cerrar esta orden ahora mismo porque se solucionó sin llevar la unidad a taller"
+                              >
+                                ⚡ Sin taller (Solucionado)
+                              </button>
+                            )}
                           </div>
 
                           {/* Fila de acciones rápidas de la orden */}
@@ -1452,6 +1488,22 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                                     : ''}
                                 </button>
                               )}
+                              {onResolveItemsInPlace && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setResolvingInPlace({
+                                      items: chosenBreakdowns,
+                                      note: 'Solucionado en el momento sin ir a taller.',
+                                    })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition"
+                                  title="Cerrar las incidencias seleccionadas directamente sin enviar la ambulancia a taller"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  Solucionado sin taller ({chosenBreakdowns.length})
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1685,23 +1737,36 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                                         <Check className="w-3 h-3" /> Repuesta
                                       </button>
                                     )}
-                                  {onCloseChecklistReport && item.checklistId && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onCloseChecklistReport(
-                                          item.checklistId!,
-                                          `Resuelto desde Pizarra (${activeUnit.amb.code})`,
-                                          true
-                                        );
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
-                                      title="Resolver y cerrar parte directamente sin enviar a taller"
-                                    >
-                                      <Check className="w-3 h-3" /> Resolver
-                                    </button>
-                                  )}
+                                  {(onResolveItemsInPlace || onCloseChecklistReport) &&
+                                    (item.checklistId ||
+                                      item.id.startsWith('dmg-') ||
+                                      item.id.startsWith('wo-')) && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (onResolveItemsInPlace) {
+                                            setResolvingInPlace({
+                                              items: [item],
+                                              note: 'Solucionado en el momento sin ir a taller.',
+                                            });
+                                          } else if (
+                                            onCloseChecklistReport &&
+                                            item.checklistId
+                                          ) {
+                                            onCloseChecklistReport(
+                                              item.checklistId,
+                                              `Resuelto en el momento desde Pizarra (${activeUnit.amb.code})`,
+                                              true
+                                            );
+                                          }
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-sm"
+                                        title="Solucionar y cerrar solo este proceso en el momento (sin ir a taller)"
+                                      >
+                                        <Check className="w-3 h-3" /> Solucionado
+                                      </button>
+                                    )}
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -2091,6 +2156,125 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                   Enviar por WhatsApp
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal rápido: Solucionado en el momento (sin taller) */}
+      {resolvingInPlace && activeUnit && onResolveItemsInPlace && (
+        <div
+          onClick={() => setResolvingInPlace(null)}
+          className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-emerald-200 space-y-3.5 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Solucionado en el momento (Sin taller)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {activeUnit.amb.code} ({activeUnit.amb.plate}) ·{' '}
+                    {resolvingInPlace.items.length === 1
+                      ? 'Cierra solo este proceso de forma independiente'
+                      : `Cierra estos ${resolvingInPlace.items.length} procesos sin taller`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResolvingInPlace(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <ul className="max-h-32 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 space-y-1 text-[11px] text-slate-800">
+              {resolvingInPlace.items.map((it) => (
+                <li key={it.id} className="font-semibold flex items-start gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{it.title}</span>
+                </li>
+              ))}
+            </ul>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                ¿Qué se hizo para solucionarlo? (opcional)
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={resolvingInPlace.note}
+                onChange={(e) =>
+                  setResolvingInPlace((prev) =>
+                    prev ? { ...prev, note: e.target.value } : null
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onResolveItemsInPlace(
+                      activeUnit.amb.id,
+                      resolvingInPlace.items,
+                      resolvingInPlace.note
+                    );
+                    const nextSel = { ...selectedBreakdownIds };
+                    resolvingInPlace.items.forEach((it) => {
+                      delete nextSel[it.id];
+                    });
+                    setSelectedBreakdownIds(nextSel);
+                    setSentWoNotice({
+                      text: `✅ Cerrado(s) ${resolvingInPlace.items.length} proceso(s) en el momento (sin taller) en ${activeUnit.amb.code}.`,
+                    });
+                    setResolvingInPlace(null);
+                  }
+                }}
+                placeholder="Ej: Bombilla cambiada en campa, fusible repuesto, ajuste rápido..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setResolvingInPlace(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onResolveItemsInPlace(
+                    activeUnit.amb.id,
+                    resolvingInPlace.items,
+                    resolvingInPlace.note
+                  );
+                  const nextSel = { ...selectedBreakdownIds };
+                  resolvingInPlace.items.forEach((it) => {
+                    delete nextSel[it.id];
+                  });
+                  setSelectedBreakdownIds(nextSel);
+                  setSentWoNotice({
+                    text: `✅ Cerrado(s) ${resolvingInPlace.items.length} proceso(s) en el momento (sin taller) en ${activeUnit.amb.code}.`,
+                  });
+                  setResolvingInPlace(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <Check className="w-4 h-4" />
+                Confirmar (Sin taller)
+              </button>
             </div>
           </div>
         </div>

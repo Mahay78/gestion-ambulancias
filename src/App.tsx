@@ -155,6 +155,7 @@ import {
   appendWorkOrderTimelineEvent,
   buildReopenedWorkOrder,
 } from './utils/workOrderEnhancements';
+import { resolveChecklistItemsInPlace } from './utils/pizarraResolution';
 import { recordAppError } from './utils/errorLogger';
 import {
   hydrateAmbulancesWithFullFleet,
@@ -2083,12 +2084,12 @@ export function App() {
       setAmbulances((prev) =>
         prev.map((a) =>
           a.id === wo.ambulanceId
-            ? {
+            ? stampEntityUpdate({
                 ...a,
                 status: hasOtherInShop ? 'En taller' : 'Disponible',
                 lastServiceDate: today,
                 lastServiceMileage: a.mileage,
-              }
+              })
             : a
         )
       );
@@ -2103,13 +2104,13 @@ export function App() {
         setChecklists((prev) =>
           prev.map((c) =>
             c.id === chk.id
-              ? {
+              ? stampEntityUpdate({
                   ...c,
                   workshopStatus: 'Cerrada / Resuelta',
                   closedAt: today,
                   closedBy,
                   closingResolution: resolutionText,
-                }
+                })
               : c
           )
         );
@@ -2615,6 +2616,158 @@ export function App() {
       linkedWorkOrderCode: linkedWo?.code,
       workshopName: linkedWs?.name,
     });
+  };
+
+  /**
+   * Cierra/resuelve en el momento (sin taller) uno o varios procesos abiertos
+   * de forma independiente: una avería concreta de un parte (sin cerrar el resto),
+   * un parte completo, un daño de carrocería o una orden abierta.
+   */
+  const handleResolvePizarraItemsInPlace = (
+    ambulanceId: string,
+    items: PizarraTodoItem[],
+    resolutionNote: string
+  ) => {
+    if (!items || items.length === 0) return;
+    const today = getLocalDateString();
+    const nowIso = new Date().toISOString();
+    const actor = activeActorLabel;
+    const cleanNote =
+      resolutionNote.trim() || 'Solucionado en el momento sin ir a taller.';
+    const amb = ambulances.find((a) => a.id === ambulanceId);
+
+    // 1. Ítems individuales de checklists agrupados por checklistId
+    const itemIdsByChecklist = new Map<string, string[]>();
+    const wholeChecklistIds = new Set<string>();
+    const bodyDamageIds = new Set<string>();
+    const workOrderIds = new Set<string>();
+
+    for (const item of items) {
+      if (item.checklistId && item.checklistItemId) {
+        const list = itemIdsByChecklist.get(item.checklistId) || [];
+        list.push(item.checklistItemId);
+        itemIdsByChecklist.set(item.checklistId, list);
+      } else if (item.checklistId) {
+        wholeChecklistIds.add(item.checklistId);
+      } else if (item.id.startsWith('dmg-')) {
+        bodyDamageIds.add(item.id.slice(4));
+      } else if (item.id.startsWith('wo-')) {
+        workOrderIds.add(item.id.slice(3));
+      }
+    }
+
+    let shouldCheckAmbulanceAvailable = false;
+
+    if (itemIdsByChecklist.size > 0) {
+      const updatedById = new Map<string, FleetChecklist>();
+      const autoClosedChecklists: FleetChecklist[] = [];
+      for (const chk of checklists) {
+        const ids = itemIdsByChecklist.get(chk.id);
+        if (!ids || ids.length === 0) continue;
+        const res = resolveChecklistItemsInPlace(
+          chk,
+          ids,
+          cleanNote,
+          actor,
+          today,
+          nowIso
+        );
+        if (res.resolvedCount > 0) {
+          updatedById.set(chk.id, res.updatedChecklist);
+          if (res.autoClosed) {
+            autoClosedChecklists.push(chk);
+            shouldCheckAmbulanceAvailable = true;
+          }
+        }
+      }
+
+      if (updatedById.size > 0) {
+        setChecklists((prev) =>
+          prev.map((chk) => updatedById.get(chk.id) || chk)
+        );
+      }
+
+      for (const chk of autoClosedChecklists) {
+        const anomalies = chk.items
+          .filter((i) => i.status !== 'OK')
+          .map((i) => `${i.label}: ${i.comment || i.status}`);
+        persistClosedReport({
+          id: `closed-${chk.id}`,
+          checklistId: chk.id,
+          ambulanceId: chk.ambulanceId,
+          ambulanceCode: amb?.code || '?',
+          plate: amb?.plate || '',
+          reportDate: chk.date,
+          closedAt: today,
+          closedAtIso: nowIso,
+          reporterName: chk.inspectorName,
+          closedBy: actor,
+          mileage: chk.mileageAtInspection,
+          urgency: chk.overallUrgency,
+          summary: chk.generalObservations,
+          anomalies,
+          resolution: cleanNote,
+          closureType: 'Cierre Directo',
+        });
+      }
+    }
+
+    // 2. Partes sin ítems individuales (observación general)
+    wholeChecklistIds.forEach((chkId) => {
+      handleCloseChecklistReport(chkId, cleanNote, true);
+    });
+
+    // 3. Daños de carrocería resueltos en el momento
+    if (bodyDamageIds.size > 0) {
+      setAmbulances((prev) =>
+        prev.map((a) => {
+          if (a.id !== ambulanceId || !a.bodyDamages) return a;
+          return stampEntityUpdate(
+            {
+              ...a,
+              bodyDamages: a.bodyDamages.map((d) =>
+                bodyDamageIds.has(d.id)
+                  ? {
+                      ...d,
+                      repaired: true,
+                      note: d.note
+                        ? `${d.note} [Resuelto ${today}: ${cleanNote}]`
+                        : `Resuelto ${today}: ${cleanNote}`,
+                    }
+                  : d
+              ),
+            },
+            nowIso
+          );
+        })
+      );
+    }
+
+    // 4. Órdenes abiertas solucionadas sin ir a taller
+    workOrderIds.forEach((woId) => {
+      handleCloseWorkOrderFromPizarra(
+        woId,
+        cleanNote,
+        'Sin taller (resuelto en el momento)',
+        true
+      );
+    });
+
+    if (shouldCheckAmbulanceAvailable && amb && amb.status === 'Fuera de servicio') {
+      const hasOtherInShop = activeWorkOrders.some(
+        (w) => w.ambulanceId === ambulanceId && w.status === 'En taller'
+      );
+      if (!hasOtherInShop) {
+        handleUpdateAmbulanceStatus(ambulanceId, 'Disponible');
+      }
+    }
+
+    const titles = items.map((i) => i.title).slice(0, 3).join(', ');
+    logAudit(
+      'Resuelto en el momento (sin taller)',
+      amb ? `${amb.code} (${amb.plate})` : ambulanceId,
+      `${titles}${items.length > 3 ? ` (+${items.length - 3} más)` : ''} · ${cleanNote}`
+    );
   };
 
   const handleUpdateWorkOrderStatus = (woId: string, status: WorkOrderStatus) => {
@@ -4767,6 +4920,7 @@ export function App() {
             spareParts={spareParts}
             onNavigate={setActiveTab}
             onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
+            onCloseChecklistReport={handleCloseChecklistReport}
             onOpenBreakdownReport={() => setShowBreakdownReportModal(true)}
           />
         )}
@@ -4815,6 +4969,7 @@ export function App() {
             onSendSelectedBreakdownsToWorkOrder={
               handleSendSelectedBreakdownsToWorkOrder
             }
+            onResolveItemsInPlace={handleResolvePizarraItemsInPlace}
             onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
             onAddPartToWorkOrder={handleAddPartToWorkOrder}
             onCloseChecklistReport={handleCloseChecklistReport}
