@@ -5,6 +5,7 @@ import {
   isSafePrintImageSrc,
 } from '../shareAndPrint';
 import { readLicensePlateWithAi } from '../aiCopilot';
+import { isDynamicImportChunkError } from '../chunkRecovery';
 
 describe('security hardening: HTML, images, CSV and OCR', () => {
   it('escapes HTML special characters to prevent XSS in printable documents and emails', () => {
@@ -50,5 +51,21 @@ describe('security hardening: HTML, images, CSV and OCR', () => {
     expect(res.ok).toBe(false);
     expect(res.plate).toBeUndefined();
     expect(res.error).toContain('Gemini');
+  });
+
+  it('detects stale dynamic import chunk errors after deployments', () => {
+    expect(
+      isDynamicImportChunkError(
+        new TypeError(
+          'Failed to fetch dynamically imported module: https://mahay78.github.io/gestion-ambulancias/assets/ManagerPinModal-BSlwajVg.js'
+        )
+      )
+    ).toBe(true);
+    expect(isDynamicImportChunkError(new Error('ChunkLoadError: Loading chunk 4 failed'))).toBe(
+      true
+    );
+    expect(isDynamicImportChunkError(new Error('Cannot read properties of undefined'))).toBe(
+      false
+    );
   });
 });

@@ -2,7 +2,14 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { tryAutoReloadForChunkError } from './utils/chunkRecovery'
 import './index.css'
+
+window.addEventListener('vite:preloadError', (event) => {
+  if (tryAutoReloadForChunkError()) {
+    event.preventDefault()
+  }
+})
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

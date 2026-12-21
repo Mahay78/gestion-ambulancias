@@ -1,10 +1,16 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { recordAppError } from '../utils/errorLogger';
+import {
+  forceCleanReload,
+  isDynamicImportChunkError,
+  tryAutoReloadForChunkError,
+} from '../utils/chunkRecovery';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  isChunkError: boolean;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -13,18 +19,25 @@ export class ErrorBoundary extends React.Component<
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, message: '', isChunkError: false };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    const isChunk = isDynamicImportChunkError(error);
     return {
       hasError: true,
-      message: error?.message || 'Error inesperado en la interfaz.',
+      isChunkError: isChunk,
+      message: isChunk
+        ? 'Se ha publicado una nueva versión de Ambu-lzflota. Recargando para cargar los archivos actualizados...'
+        : error?.message || 'Error inesperado en la interfaz.',
     };
   }
 
   componentDidCatch(error: Error) {
     recordAppError('ErrorBoundary', error);
+    if (isDynamicImportChunkError(error)) {
+      tryAutoReloadForChunkError();
+    }
   }
 
   render() {
@@ -37,17 +50,21 @@ export class ErrorBoundary extends React.Component<
             </div>
             <div>
               <h2 className="text-base font-extrabold text-slate-900">
-                Algo ha salido mal en Ambu-lzflota
+                {this.state.isChunkError
+                  ? 'Actualización disponible en Ambu-lzflota'
+                  : 'Algo ha salido mal en Ambu-lzflota'}
               </h2>
               <p className="text-xs text-slate-600 mt-1">{this.state.message}</p>
             </div>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => void forceCleanReload()}
               className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-2"
             >
               <RotateCcw className="w-4 h-4" />
-              Recargar aplicación
+              {this.state.isChunkError
+                ? 'Actualizar aplicación ahora'
+                : 'Recargar aplicación'}
             </button>
           </div>
         </div>
