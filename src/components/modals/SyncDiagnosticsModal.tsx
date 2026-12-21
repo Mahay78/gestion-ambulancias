@@ -44,6 +44,7 @@ const COLLECTION_LABELS: Record<FleetCollectionKey, string> = {
   stockMovements: 'Movimientos de stock',
   auditLogs: 'Registro auditoría',
   sharedBoard: 'Tablón Común',
+  dismissedAlerts: 'Alertas limpiadas',
 };
 
 export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({

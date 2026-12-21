@@ -383,3 +383,15 @@ export interface SharedBoardNotice extends SyncMetadata {
   doneAt?: string;
   resolutionNote?: string;
 }
+
+export interface DismissedAlertRecord extends SyncMetadata {
+  id: string;
+  fingerprint: string;
+  category: string;
+  title: string;
+  detail: string;
+  dismissedBy: string;
+  dismissedAt: string;
+  note?: string;
+}
+

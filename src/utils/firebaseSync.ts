@@ -61,6 +61,7 @@ export interface FirebaseFleetPayload {
   stockMovements: unknown[];
   auditLogs?: unknown[];
   sharedBoard?: unknown[];
+  dismissedAlerts?: unknown[];
 }
 
 export const FLEET_COLLECTION_KEYS = [
@@ -73,6 +74,7 @@ export const FLEET_COLLECTION_KEYS = [
   'stockMovements',
   'auditLogs',
   'sharedBoard',
+  'dismissedAlerts',
 ] as const;
 
 export type FleetCollectionKey = (typeof FLEET_COLLECTION_KEYS)[number];

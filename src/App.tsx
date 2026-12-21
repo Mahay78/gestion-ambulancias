@@ -5,6 +5,7 @@ import {
   AuditLogEntry,
   BoardTask,
   ClosedReportRecord,
+  DismissedAlertRecord,
   ExternalWorkshop,
   FleetChecklist,
   ManagerProfile,
@@ -14,6 +15,7 @@ import {
   SparePart,
   StockMovement,
   StockMovementType,
+  TirePosition,
   UserRole,
   VehicleDocument,
   WorkOrder,
@@ -170,6 +172,14 @@ import {
   toggleSharedBoardNoticeDone,
   toggleSharedBoardNoticePin,
 } from './utils/sharedBoard';
+import {
+  UnifiedAlert,
+  filterActiveUnifiedAlerts,
+  restoreAllDismissedAlertRecords,
+  restoreDismissedAlertRecord,
+  upsertDismissedAlertRecord,
+  upsertDismissedAlertRecordsBulk,
+} from './utils/alertCenter';
 import { recordAppError } from './utils/errorLogger';
 import {
   hydrateAmbulancesWithFullFleet,
@@ -298,6 +308,7 @@ const ALL_FLEET_COLLECTION_KEYS: FleetCollectionKey[] = [
   'stockMovements',
   'auditLogs',
   'sharedBoard',
+  'dismissedAlerts',
 ];
 
 export function App() {
@@ -417,6 +428,7 @@ export function App() {
     stockMovements: StockMovement[];
     auditLogs?: AuditLogEntry[];
     sharedBoard?: SharedBoardNotice[];
+    dismissedAlerts?: DismissedAlertRecord[];
   } | null>(null);
   const [authFailedAttempts, setAuthFailedAttempts] = useState<number>(0);
   const [authLockUntil, setAuthLockUntil] = useState<number>(0);
@@ -462,6 +474,14 @@ export function App() {
 
   const [sharedBoard, setSharedBoard] = useState<SharedBoardNotice[]>(() =>
     safeLoadFromStorage<SharedBoardNotice[]>(`${STORAGE_KEY}_shared_board`, [])
+  );
+
+  const [dismissedAlerts, setDismissedAlerts] = useState<DismissedAlertRecord[]>(
+    () =>
+      safeLoadFromStorage<DismissedAlertRecord[]>(
+        `${STORAGE_KEY}_dismissed_alerts`,
+        []
+      )
   );
 
   const { pending: pendingBoardNotices } = useMemo(
@@ -691,6 +711,15 @@ export function App() {
                 prev,
                 partial.sharedBoard as SharedBoardNotice[],
                 dirtyKeysRef.current.has('sharedBoard')
+              )
+            );
+          }
+          if (partial.dismissedAlerts) {
+            setDismissedAlerts((prev) =>
+              mergeCollectionById(
+                prev,
+                partial.dismissedAlerts as DismissedAlertRecord[],
+                dirtyKeysRef.current.has('dismissedAlerts')
               )
             );
           }
@@ -1085,6 +1114,7 @@ export function App() {
       stockMovements,
       auditLogs,
       sharedBoard,
+      dismissedAlerts,
     };
 
     if (!prevSyncSnapshotRef.current) {
@@ -1118,6 +1148,8 @@ export function App() {
       dirtyKeysRef.current.add('auditLogs');
     if (prevSnap.sharedBoard !== sharedBoard)
       dirtyKeysRef.current.add('sharedBoard');
+    if (prevSnap.dismissedAlerts !== dismissedAlerts)
+      dirtyKeysRef.current.add('dismissedAlerts');
 
     prevSyncSnapshotRef.current = currentSnap;
 
@@ -1195,6 +1227,7 @@ export function App() {
     stockMovements,
     auditLogs,
     sharedBoard,
+    dismissedAlerts,
     firebaseUserEmail,
   ]);
 
@@ -1250,6 +1283,11 @@ export function App() {
     );
   }, [sharedBoard]);
 
+  useEffect(() => {
+    if (!isIdbHydratedRef.current) return;
+    safeSaveToStorage(`${STORAGE_KEY}_dismissed_alerts`, dismissedAlerts);
+  }, [dismissedAlerts]);
+
   // Debounce de copia automática local para evitar serializaciones síncronas continuas
   useEffect(() => {
     if (!isIdbHydratedRef.current) return;
@@ -1295,6 +1333,7 @@ export function App() {
         idbMovs,
         idbAudit,
         idbBoard,
+        idbDismissedAlerts,
       ] = await Promise.all([
         idbGet<Ambulance[]>(`${STORAGE_KEY}_ambulances`),
         idbGet<ExternalWorkshop[]>(`${STORAGE_KEY}_workshops`),
@@ -1305,6 +1344,7 @@ export function App() {
         idbGet<StockMovement[]>(`${STORAGE_KEY}_movements`),
         idbGet<AuditLogEntry[]>(`${STORAGE_KEY}_audit`),
         idbGet<SharedBoardNotice[]>(`${STORAGE_KEY}_shared_board`),
+        idbGet<DismissedAlertRecord[]>(`${STORAGE_KEY}_dismissed_alerts`),
       ]);
       if (cancelled) return;
       const didHydrateAny =
@@ -1316,7 +1356,8 @@ export function App() {
         (Array.isArray(idbParts) && idbParts.length > 0) ||
         (Array.isArray(idbMovs) && idbMovs.length > 0) ||
         (Array.isArray(idbAudit) && idbAudit.length > 0) ||
-        (Array.isArray(idbBoard) && idbBoard.length > 0);
+        (Array.isArray(idbBoard) && idbBoard.length > 0) ||
+        (Array.isArray(idbDismissedAlerts) && idbDismissedAlerts.length > 0);
       if (didHydrateAny) {
         isApplyingRemoteRef.current = true;
       }
@@ -1337,6 +1378,8 @@ export function App() {
         setAuditLogs(idbAudit);
       if (Array.isArray(idbBoard) && idbBoard.length > 0)
         setSharedBoard(idbBoard);
+      if (Array.isArray(idbDismissedAlerts) && idbDismissedAlerts.length > 0)
+        setDismissedAlerts(idbDismissedAlerts);
       isIdbHydratedRef.current = true;
       const stats = await getStorageUsageStatsAsync();
       if (!cancelled) setStorageStats(stats);
@@ -3676,6 +3719,7 @@ export function App() {
         stockMovements,
         auditLogs,
         sharedBoard,
+        dismissedAlerts,
       },
       cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
       cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
@@ -3732,6 +3776,8 @@ export function App() {
         setStockMovements(d.stockMovements as StockMovement[]);
       if (Array.isArray(d.sharedBoard))
         setSharedBoard(d.sharedBoard as SharedBoardNotice[]);
+      if (Array.isArray(d.dismissedAlerts))
+        setDismissedAlerts(d.dismissedAlerts as DismissedAlertRecord[]);
       const next = { ...cloudConfig, lastSyncedAt: d.updatedAt || new Date().toISOString() };
       setCloudConfig(next);
       saveCloudSyncConfig(next);
@@ -3812,6 +3858,9 @@ export function App() {
     const remoteBoard = Array.isArray(remote.sharedBoard)
       ? (remote.sharedBoard as SharedBoardNotice[])
       : [];
+    const remoteDismissedAlerts = Array.isArray(remote.dismissedAlerts)
+      ? (remote.dismissedAlerts as DismissedAlertRecord[])
+      : [];
 
     const ambMerge = mergeCollectionBidirectionalWithStats(ambulances, remoteAmbs);
     const mergedAmbs = mergePreservingLocalDocFiles(ambMerge.merged, ambulances);
@@ -3829,6 +3878,10 @@ export function App() {
     );
     const auditMerge = mergeCollectionBidirectionalWithStats(auditLogs, remoteAudit);
     const boardMerge = mergeCollectionBidirectionalWithStats(sharedBoard, remoteBoard);
+    const dismissedAlertsMerge = mergeCollectionBidirectionalWithStats(
+      dismissedAlerts,
+      remoteDismissedAlerts
+    );
 
     const totalLocalOnly =
       ambMerge.localOnlyAdded +
@@ -3882,6 +3935,7 @@ export function App() {
     setStockMovements(movMerge.merged);
     setAuditLogs(mergedAuditTrimmed);
     setSharedBoard(boardMerge.merged);
+    setDismissedAlerts(dismissedAlertsMerge.merged);
 
     const nowIso = new Date().toISOString();
     const pushRes = await pushFleetStateToFirebase(
@@ -3897,6 +3951,7 @@ export function App() {
         stockMovements: movMerge.merged,
         auditLogs: mergedAuditTrimmed,
         sharedBoard: boardMerge.merged,
+        dismissedAlerts: dismissedAlertsMerge.merged,
       },
       pid,
       key
@@ -4089,6 +4144,152 @@ export function App() {
     );
   };
 
+  // --- Handlers Centro de Alertas (limpieza inmediata sincronizada + resolución rápida) ---
+  const pushDismissedAlertsImmediately = (nextDismissed: DismissedAlertRecord[]) => {
+    if (!cloudConfig.enabled || !isOnline) return;
+    const pid = cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId;
+    const key = cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey;
+    const nowIso = new Date().toISOString();
+    void pushFleetStateToFirebase(
+      {
+        updatedAt: nowIso,
+        updatedByRole: activeActorLabel,
+        ambulances,
+        workshops,
+        preventiveSchedules,
+        checklists,
+        workOrders,
+        spareParts,
+        stockMovements,
+        auditLogs,
+        sharedBoard,
+        dismissedAlerts: nextDismissed,
+      },
+      pid,
+      key,
+      ['dismissedAlerts']
+    ).then((res) => {
+      if (res.ok) {
+        dirtyKeysRef.current.delete('dismissedAlerts');
+        const remaining = Array.from(dirtyKeysRef.current);
+        savePendingSyncKeys(remaining);
+        setPendingSyncKeys(remaining);
+        setRealtimeLive(true);
+        setCloudConfig((prev) => {
+          const next = { ...prev, lastSyncedAt: res.timestamp };
+          saveCloudSyncConfig(next);
+          return next;
+        });
+      } else {
+        dirtyKeysRef.current.add('dismissedAlerts');
+        const remaining = Array.from(dirtyKeysRef.current);
+        savePendingSyncKeys(remaining);
+        setPendingSyncKeys(remaining);
+      }
+    });
+  };
+
+  const handleDismissAlert = (alert: UnifiedAlert) => {
+    const next = upsertDismissedAlertRecord(
+      dismissedAlerts,
+      alert,
+      activeActorLabel
+    );
+    setDismissedAlerts(next);
+    pushDismissedAlertsImmediately(next);
+    logAudit('Alerta limpiada', alert.category, alert.title);
+  };
+
+  const handleDismissAlertsBulk = (alertsToClean: UnifiedAlert[]) => {
+    if (alertsToClean.length === 0) return;
+    const next = upsertDismissedAlertRecordsBulk(
+      dismissedAlerts,
+      alertsToClean,
+      activeActorLabel
+    );
+    setDismissedAlerts(next);
+    pushDismissedAlertsImmediately(next);
+    logAudit(
+      'Limpieza masiva alertas',
+      `${alertsToClean.length} alerta(s)`,
+      alertsToClean
+        .slice(0, 4)
+        .map((a) => a.title)
+        .join(' · ')
+    );
+  };
+
+  const handleRestoreDismissedAlert = (alertId: string) => {
+    const next = restoreDismissedAlertRecord(dismissedAlerts, alertId);
+    setDismissedAlerts(next);
+    pushDismissedAlertsImmediately(next);
+  };
+
+  const handleRestoreAllDismissedAlerts = () => {
+    const next = restoreAllDismissedAlertRecords(dismissedAlerts);
+    setDismissedAlerts(next);
+    pushDismissedAlertsImmediately(next);
+  };
+
+  const handleQuickMarkBatteryOk = (ambulanceId: string) => {
+    const amb = ambulances.find((a) => a.id === ambulanceId);
+    if (!amb || !amb.batteries) return;
+    const today = getLocalDateString();
+    handleUpdateBodyAndVisualState(ambulanceId, {
+      batteries: {
+        ...amb.batteries,
+        starterStatus: 'OK',
+        auxStatus: 'OK',
+        starterVoltage:
+          amb.batteries.starterVoltage < 12.4 ? 12.6 : amb.batteries.starterVoltage,
+        auxVoltage:
+          amb.batteries.auxVoltage < 12.4 ? 12.6 : amb.batteries.auxVoltage,
+        lastCheckDate: today,
+      },
+    });
+    logAudit(
+      'Baterías OK (Alertas)',
+      `${amb.code} (${amb.plate})`,
+      'Estado batería motor y auxiliar actualizado a OK desde Centro de Alertas'
+    );
+  };
+
+  const handleQuickMarkTireOk = (ambulanceId: string, position: TirePosition) => {
+    const amb = ambulances.find((a) => a.id === ambulanceId);
+    if (!amb || !Array.isArray(amb.tires)) return;
+    const today = getLocalDateString();
+    const targetTire = amb.tires.find((t) => t.position === position);
+    const nextTires = amb.tires.map((t) =>
+      t.position === position
+        ? {
+            ...t,
+            treadDepthMm: 8,
+            condition: 'OK' as const,
+            lastCheckDate: today,
+          }
+        : t
+    );
+    handleUpdateBodyAndVisualState(ambulanceId, { tires: nextTires });
+    logAudit(
+      'Neumático OK (Alertas)',
+      `${amb.code} (${amb.plate})`,
+      `${targetTire?.label || position} actualizado a 8 mm (OK) desde Centro de Alertas`
+    );
+  };
+
+  const handleQuickCompletePreventiveFromAlert = (scheduleId: string) => {
+    const sched = preventiveSchedules.find((s) => s.id === scheduleId);
+    handleCompletePreventive(scheduleId);
+    if (sched) {
+      const amb = ambulances.find((a) => a.id === sched.ambulanceId);
+      logAudit(
+        'Preventivo realizado (Alertas)',
+        `${amb?.code || sched.ambulanceId} — ${sched.title}`,
+        'Marcado como realizado en 1 clic desde Centro de Alertas'
+      );
+    }
+  };
+
   /**
    * Permite pasar de modo Clave Local a sesión Online (Cuenta Flota Email)
    * directamente desde Backup y Nube y fusionar inmediatamente sin perder nada.
@@ -4142,14 +4343,24 @@ export function App() {
 
   const totalAlertsCount = useMemo(
     () =>
-      buildUnifiedAlerts({
-        ambulances,
-        preventiveSchedules,
-        spareParts,
-        workOrders: activeWorkOrders,
-        workshops,
-      }).length,
-    [ambulances, preventiveSchedules, spareParts, activeWorkOrders, workshops]
+      filterActiveUnifiedAlerts(
+        buildUnifiedAlerts({
+          ambulances,
+          preventiveSchedules,
+          spareParts,
+          workOrders: activeWorkOrders,
+          workshops,
+        }),
+        dismissedAlerts
+      ).length,
+    [
+      ambulances,
+      preventiveSchedules,
+      spareParts,
+      activeWorkOrders,
+      workshops,
+      dismissedAlerts,
+    ]
   );
 
   const openOrdersCount = useMemo(
@@ -5536,6 +5747,7 @@ export function App() {
               setClosedReports([]);
               setAuditLogs([]);
               setSharedBoard([]);
+              setDismissedAlerts([]);
               safeSaveToStorage(`${STORAGE_KEY}_closed_reports`, []);
               if (cloudConfig.enabled && isOnline) {
                 const pid =
@@ -5557,6 +5769,7 @@ export function App() {
                     stockMovements: [],
                     auditLogs: [],
                     sharedBoard: [],
+                    dismissedAlerts: [],
                   },
                   pid,
                   key
@@ -5721,6 +5934,14 @@ export function App() {
           spareParts={spareParts}
           workOrders={activeWorkOrders}
           workshops={workshops}
+          dismissedAlerts={dismissedAlerts}
+          onDismissAlert={handleDismissAlert}
+          onDismissAlertsBulk={handleDismissAlertsBulk}
+          onRestoreDismissedAlert={handleRestoreDismissedAlert}
+          onRestoreAllDismissedAlerts={handleRestoreAllDismissedAlerts}
+          onQuickCompletePreventive={handleQuickCompletePreventiveFromAlert}
+          onQuickMarkBatteryOk={handleQuickMarkBatteryOk}
+          onQuickMarkTireOk={handleQuickMarkTireOk}
           onNavigate={(tab, ambId) => {
             if (ambId) setQrSelectedAmbId(ambId);
             if (

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ambu-lzflota-pwa-v48';
+const CACHE_NAME = 'ambu-lzflota-pwa-v49';
 const APP_SHELL = [
   './',
   './index.html',
