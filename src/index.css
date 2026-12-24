@@ -108,50 +108,116 @@ html.large-text-ui {
 }
 
 /* ============================================================================
-   Modo Pastel suave (descansa la vista en turnos largos de PC, tablet y móvil)
+   Gama Pastel suave (Azul Niebla, Menta Salvia, Arena Cálida, Lavanda)
    ============================================================================ */
 html.pastel-campa {
+  --p-canvas: #eef4f7;
+  --p-chrome: #e6eff5;
+  --p-subtle: #dde8f0;
+  --p-hover: #d0dfe9;
+  --p-card: #f9fbfc;
+  --p-backdrop: #1f2e40;
+  --p-border: #cfdde8;
+  --p-border-strong: #bccede;
+  --p-text: #243447;
+  --p-text-muted: #465c72;
+  --p-text-soft: #667d94;
+  --p-primary: #5584bc;
+  --p-primary-hover: #4774aa;
+  --p-dark-btn: #3b5068;
+
   color-scheme: light;
-  background-color: #eef4f7;
+  background-color: var(--p-canvas);
+}
+
+html.pastel-campa.pastel-mint {
+  --p-canvas: #ecf5f1;
+  --p-chrome: #e1efe9;
+  --p-subtle: #d5e8e0;
+  --p-hover: #c5ded4;
+  --p-card: #f9fcfb;
+  --p-backdrop: #1b312b;
+  --p-border: #c5dcd2;
+  --p-border-strong: #aecdc0;
+  --p-text: #1f3630;
+  --p-text-muted: #3f5e55;
+  --p-text-soft: #5f7f75;
+  --p-primary: #3f8f7a;
+  --p-primary-hover: #337c68;
+  --p-dark-btn: #2e5248;
+}
+
+html.pastel-campa.pastel-sand {
+  --p-canvas: #f6f1ea;
+  --p-chrome: #eee6db;
+  --p-subtle: #e5dacb;
+  --p-hover: #dacbb8;
+  --p-card: #fdfbf8;
+  --p-backdrop: #2f2822;
+  --p-border: #ded1c0;
+  --p-border-strong: #cdbea9;
+  --p-text: #382f26;
+  --p-text-muted: #5d5043;
+  --p-text-soft: #7f7060;
+  --p-primary: #b47b49;
+  --p-primary-hover: #9f6a3b;
+  --p-dark-btn: #584839;
+}
+
+html.pastel-campa.pastel-lavender {
+  --p-canvas: #f3eff9;
+  --p-chrome: #ebe5f5;
+  --p-subtle: #e2daf0;
+  --p-hover: #d5cae9;
+  --p-card: #fbfafe;
+  --p-backdrop: #26223a;
+  --p-border: #d7cde9;
+  --p-border-strong: #c5b7df;
+  --p-text: #2c2640;
+  --p-text-muted: #524a6e;
+  --p-text-soft: #736b91;
+  --p-primary: #7868b8;
+  --p-primary-hover: #6656a6;
+  --p-dark-btn: #493f6b;
 }
 
 html.pastel-campa body {
-  background-color: #eef4f7 !important;
-  color: #243447 !important;
+  background-color: var(--p-canvas) !important;
+  color: var(--p-text) !important;
 }
 
-/* Fondo general y marcos de ventana PC en azul niebla pastel */
+/* Fondo general y marcos de ventana PC en tono pastel */
 html.pastel-campa .bg-slate-50,
 html.pastel-campa .bg-slate-50\/70,
 html.pastel-campa .bg-slate-50\/80,
 html.pastel-campa .bg-slate-50\/95,
 html.pastel-campa .lg\:bg-slate-50\/70 {
-  background-color: #e6eff5 !important;
+  background-color: var(--p-chrome) !important;
 }
 
 html.pastel-campa .bg-slate-100 {
-  background-color: #dde8f0 !important;
+  background-color: var(--p-subtle) !important;
 }
 
 html.pastel-campa .bg-slate-200,
 html.pastel-campa .hover\:bg-slate-100:hover,
 html.pastel-campa .hover\:bg-slate-200:hover,
 html.pastel-campa .hover\:bg-slate-200\/70:hover {
-  background-color: #d0dfe9 !important;
+  background-color: var(--p-hover) !important;
 }
 
-/* Tarjetas en blanco perla suave (menos deslumbrante que blanco puro) */
+/* Tarjetas en blanco seda suave */
 html.pastel-campa .bg-white,
 html.pastel-campa .bg-white\/95,
 html.pastel-campa .bg-white\/90,
 html.pastel-campa .bg-white\/80,
 html.pastel-campa .bg-white\/70 {
-  background-color: #f9fbfc !important;
+  background-color: var(--p-card) !important;
 }
 
-/* Fondos oscuros (Entrada y Parte Rápido) suavizados a pizarra aterciopelado */
+/* Fondos oscuros (Entrada y Parte Rápido) suavizados */
 html.pastel-campa .bg-slate-950 {
-  background-color: #1f2e40 !important;
+  background-color: var(--p-backdrop) !important;
 }
 
 /* Bordes y divisores pastel */
@@ -159,38 +225,38 @@ html.pastel-campa .border-slate-100,
 html.pastel-campa .border-slate-200,
 html.pastel-campa .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
 html.pastel-campa .lg\:divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
-  border-color: #cfdde8 !important;
+  border-color: var(--p-border) !important;
 }
 
 html.pastel-campa .border-slate-300 {
-  border-color: #bccede !important;
+  border-color: var(--p-border-strong) !important;
 }
 
 /* Textos neutros suaves y legibles */
 html.pastel-campa .text-slate-900,
 html.pastel-campa .text-slate-800 {
-  color: #243447 !important;
+  color: var(--p-text) !important;
 }
 
 html.pastel-campa .text-slate-700,
 html.pastel-campa .text-slate-600 {
-  color: #465c72 !important;
+  color: var(--p-text-muted) !important;
 }
 
 html.pastel-campa .text-slate-500 {
-  color: #667d94 !important;
+  color: var(--p-text-soft) !important;
 }
 
 /* Botones principales y fichas suavizados a paleta pastel profesional (contraste AA) */
 html.pastel-campa .bg-blue-600 {
-  background-color: #5584bc !important;
+  background-color: var(--p-primary) !important;
 }
 html.pastel-campa .bg-blue-700,
 html.pastel-campa .hover\:bg-blue-700:hover {
-  background-color: #4774aa !important;
+  background-color: var(--p-primary-hover) !important;
 }
 html.pastel-campa .border-blue-600 {
-  border-color: #5584bc !important;
+  border-color: var(--p-primary) !important;
 }
 
 html.pastel-campa .bg-indigo-600 {
@@ -229,10 +295,10 @@ html.pastel-campa .bg-amber-600 {
 }
 
 html.pastel-campa .bg-slate-900 {
-  background-color: #3b5068 !important;
+  background-color: var(--p-dark-btn) !important;
 }
 html.pastel-campa .border-slate-900 {
-  border-color: #3b5068 !important;
+  border-color: var(--p-dark-btn) !important;
 }
 
 /* Tintes semánticos pastel suaves */
@@ -525,9 +591,179 @@ html.dark-campa option {
   color: #f1f5f9;
 }
 
+/* ============================================================================
+   Gama OLED — Negro puro (#000000) con colores vivos de alto contraste
+   (Cian, Esmeralda, Púrpura, Ámbar) ideal para pantallas OLED / AMOLED
+   ============================================================================ */
+html.oled-campa {
+  --oled-accent: #0891b2;
+  --oled-accent-hover: #06b6d4;
+  --oled-accent-soft: rgba(6, 182, 212, 0.16);
+  --oled-accent-border: rgba(34, 211, 238, 0.45);
+  --oled-accent-text: #67e8f9;
+  --oled-glow: 0 0 14px rgba(6, 182, 212, 0.25);
+
+  color-scheme: dark;
+  background-color: #000000 !important;
+}
+
+html.oled-campa.oled-emerald {
+  --oled-accent: #059669;
+  --oled-accent-hover: #10b981;
+  --oled-accent-soft: rgba(16, 185, 129, 0.16);
+  --oled-accent-border: rgba(52, 211, 153, 0.48);
+  --oled-accent-text: #6ee7b7;
+  --oled-glow: 0 0 14px rgba(16, 185, 129, 0.25);
+}
+
+html.oled-campa.oled-purple {
+  --oled-accent: #7c3aed;
+  --oled-accent-hover: #8b5cf6;
+  --oled-accent-soft: rgba(139, 92, 246, 0.18);
+  --oled-accent-border: rgba(167, 139, 250, 0.48);
+  --oled-accent-text: #ddd6fe;
+  --oled-glow: 0 0 14px rgba(139, 92, 246, 0.28);
+}
+
+html.oled-campa.oled-amber {
+  --oled-accent: #d97706;
+  --oled-accent-hover: #f59e0b;
+  --oled-accent-soft: rgba(245, 158, 11, 0.16);
+  --oled-accent-border: rgba(251, 191, 36, 0.48);
+  --oled-accent-text: #fde68a;
+  --oled-glow: 0 0 14px rgba(245, 158, 11, 0.26);
+}
+
+html.oled-campa body {
+  background-color: #000000 !important;
+  color: #f8fafc !important;
+}
+
+/* Negro absoluto en marcos, barras y fondo de paneles */
+html.oled-campa .bg-slate-50,
+html.oled-campa .bg-slate-50\/70,
+html.oled-campa .bg-slate-50\/80,
+html.oled-campa .bg-slate-50\/95,
+html.oled-campa .lg\:bg-slate-50\/70,
+html.oled-campa .bg-slate-950 {
+  background-color: #000000 !important;
+}
+
+/* Tarjetas elevadas en negro OLED profundo (#090b10) con bordes nítidos */
+html.oled-campa .bg-white,
+html.oled-campa .bg-white\/95,
+html.oled-campa .bg-white\/90,
+html.oled-campa .bg-white\/80,
+html.oled-campa .bg-white\/70 {
+  background-color: #090b10 !important;
+}
+
+html.oled-campa .bg-slate-100 {
+  background-color: #0d1118 !important;
+}
+
+html.oled-campa .bg-slate-200,
+html.oled-campa .hover\:bg-slate-50:hover,
+html.oled-campa .hover\:bg-slate-100:hover,
+html.oled-campa .hover\:bg-slate-200:hover,
+html.oled-campa .hover\:bg-slate-200\/70:hover,
+html.oled-campa .hover\:bg-white:hover {
+  background-color: #161c27 !important;
+}
+
+html.oled-campa .border-slate-100,
+html.oled-campa .border-slate-200,
+html.oled-campa .border-slate-300,
+html.oled-campa .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+html.oled-campa .lg\:divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #1d2433 !important;
+}
+
+/* Textos de altísimo contraste sobre negro puro */
+html.oled-campa .text-slate-900,
+html.oled-campa .text-slate-800 {
+  color: #ffffff !important;
+}
+
+html.oled-campa .text-slate-700,
+html.oled-campa .text-slate-600 {
+  color: #d6e0ec !important;
+}
+
+html.oled-campa .text-slate-500,
+html.oled-campa .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+/* Acento OLED luminoso para botones, navegación activa y destacados */
+html.oled-campa .bg-blue-600,
+html.oled-campa .bg-indigo-600 {
+  background-color: var(--oled-accent) !important;
+  box-shadow: var(--oled-glow);
+}
+
+html.oled-campa .bg-blue-700,
+html.oled-campa .bg-indigo-700,
+html.oled-campa .hover\:bg-blue-700:hover,
+html.oled-campa .hover\:bg-indigo-700:hover {
+  background-color: var(--oled-accent-hover) !important;
+}
+
+html.oled-campa .border-blue-600,
+html.oled-campa .border-indigo-600 {
+  border-color: var(--oled-accent) !important;
+}
+
+html.oled-campa .bg-blue-50,
+html.oled-campa .bg-blue-50\/50,
+html.oled-campa .bg-blue-50\/60,
+html.oled-campa .bg-blue-50\/80,
+html.oled-campa .bg-indigo-50,
+html.oled-campa .bg-indigo-50\/80 {
+  background-color: var(--oled-accent-soft) !important;
+}
+
+html.oled-campa .border-blue-200,
+html.oled-campa .border-blue-300,
+html.oled-campa .border-indigo-200,
+html.oled-campa .border-indigo-300 {
+  border-color: var(--oled-accent-border) !important;
+}
+
+html.oled-campa .text-blue-600,
+html.oled-campa .text-blue-700,
+html.oled-campa .text-blue-800,
+html.oled-campa .text-indigo-600,
+html.oled-campa .text-indigo-700,
+html.oled-campa .text-indigo-800 {
+  color: var(--oled-accent-text) !important;
+}
+
+/* Fichas seleccionadas (bg-slate-900) con borde luminoso sobre negro puro */
+html.oled-campa .bg-slate-900 {
+  background-color: #101622 !important;
+  border-color: var(--oled-accent-border) !important;
+}
+
+/* Formularios nativos negro OLED */
+html.oled-campa input:not([type='checkbox']):not([type='radio']),
+html.oled-campa select,
+html.oled-campa textarea {
+  background-color: #05070a !important;
+  color: #ffffff !important;
+  border-color: #242d3f !important;
+}
+
+html.oled-campa option {
+  background-color: #05070a;
+  color: #ffffff;
+}
+
 @media print {
   html.dark-campa,
   html.dark-campa body,
+  html.oled-campa,
+  html.oled-campa body,
   html.pastel-campa,
   html.pastel-campa body {
     background-color: #ffffff !important;

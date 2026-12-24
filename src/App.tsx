@@ -193,7 +193,11 @@ import {
   hydrateSpareParts,
   getNextWorkOrderCode,
 } from './utils/fleetHydration';
-import { useDevicePreferences } from './hooks/useDevicePreferences';
+import {
+  VISUAL_THEME_OPTIONS,
+  getVisualThemeOption,
+  useDevicePreferences,
+} from './hooks/useDevicePreferences';
 import {
   LayoutDashboard,
   Truck,
@@ -216,8 +220,6 @@ import {
   LayoutGrid,
   Search,
   Bell,
-  Moon,
-  Sun,
   Type,
   HelpCircle,
   ShieldCheck,
@@ -394,10 +396,11 @@ export function App() {
   const [showAuditLog, setShowAuditLog] = useState<boolean>(false);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
+  const [showThemeMenu, setShowThemeMenu] = useState<boolean>(false);
   const {
     isOnline,
     visualTheme,
-    cycleVisualTheme,
+    setVisualTheme,
     largeText,
     setLargeText,
     sidebarCollapsed,
@@ -416,6 +419,7 @@ export function App() {
     applyPwaUpdate,
     checkAndApplyAppUpdate,
   } = useDevicePreferences();
+  const activeThemeOption = getVisualThemeOption(visualTheme);
   const [incomingUnitAlert, setIncomingUnitAlert] =
     useState<IncomingUnitAlertData | null>(null);
   const seenUnitReportIdsRef = useRef<Set<string>>(new Set());
@@ -4582,6 +4586,7 @@ export function App() {
       if (e.key === 'Escape') {
         if (showGlobalSearch) setShowGlobalSearch(false);
         if (showToolsMenu) setShowToolsMenu(false);
+        if (showThemeMenu) setShowThemeMenu(false);
         if (tabletBoardDrawerOpen) setTabletBoardDrawerOpen(false);
         if (mobileSidebarOpen) setMobileSidebarOpen(false);
         return;
@@ -4627,6 +4632,7 @@ export function App() {
     navItems,
     showGlobalSearch,
     showToolsMenu,
+    showThemeMenu,
     tabletBoardDrawerOpen,
     mobileSidebarOpen,
     showAlertCenter,
@@ -5155,43 +5161,55 @@ export function App() {
                   Instalar App en este dispositivo
                 </button>
               )}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={cycleVisualTheme}
-                  className={`py-2 px-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 border ${
-                    visualTheme === 'dark'
-                      ? 'bg-amber-50 text-amber-800 border-amber-300'
-                      : visualTheme === 'pastel'
-                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                      : 'bg-slate-100 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  {visualTheme === 'dark' ? (
-                    <Moon className="w-4 h-4" />
-                  ) : visualTheme === 'pastel' ? (
-                    <Palette className="w-4 h-4" />
-                  ) : (
-                    <Sun className="w-4 h-4" />
-                  )}
-                  {visualTheme === 'dark'
-                    ? 'Nocturno'
-                    : visualTheme === 'pastel'
-                    ? 'Pastel'
-                    : 'Modo Día'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLargeText((v) => !v)}
-                  className={`py-2 px-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 border ${
-                    largeText
-                      ? 'bg-blue-600 text-white border-blue-500'
-                      : 'bg-slate-100 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  <Type className="w-4 h-4" />
-                  {largeText ? 'Normal' : 'Texto +'}
-                </button>
+              <div className="space-y-1.5 pb-1">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                    <Palette className="w-3 h-3" />
+                    Paleta ({activeThemeOption.shortLabel})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLargeText((v) => !v)}
+                    className={`py-1 px-2 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
+                      largeText
+                        ? 'bg-blue-600 text-white border-blue-500'
+                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <Type className="w-3 h-3" />
+                    {largeText ? 'Texto normal' : 'Texto +'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {VISUAL_THEME_OPTIONS.map((opt) => {
+                    const selected = visualTheme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setVisualTheme(opt.id)}
+                        title={opt.label}
+                        className={`p-1.5 rounded-xl border flex flex-col items-center gap-1 transition ${
+                          selected
+                            ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-500/30'
+                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span
+                          className="w-5 h-5 rounded-full border border-slate-300 shadow-inner block"
+                          style={{
+                            background: `linear-gradient(135deg, ${opt.bgSwatch} 50%, ${opt.accentSwatch} 50%)`,
+                          }}
+                        />
+                        <span className="text-[9px] font-bold text-slate-700 truncate w-full text-center leading-none">
+                          {opt.group === 'oled'
+                            ? opt.shortLabel.replace('OLED ', '')
+                            : opt.shortLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -5438,35 +5456,101 @@ export function App() {
               </button>
             )}
 
-            {/* Interruptor rápido 1-clic Modo Pastel / Nocturno / Día */}
-            <button
-              type="button"
-              onClick={cycleVisualTheme}
-              title={
-                visualTheme === 'pastel'
-                  ? 'Modo Pastel activo — pulsa para Nocturno'
-                  : visualTheme === 'dark'
-                  ? 'Modo Nocturno activo — pulsa para Día claro'
-                  : 'Modo Día activo — pulsa para Pastel suave'
-              }
-              aria-label="Cambiar modo visual (Pastel, Nocturno o Día)"
-              className="h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 flex items-center justify-center gap-1.5 text-xs font-semibold transition"
-            >
-              {visualTheme === 'pastel' ? (
-                <Palette className="w-4 h-4 text-indigo-600" />
-              ) : visualTheme === 'dark' ? (
-                <Moon className="w-4 h-4 text-amber-400" />
-              ) : (
-                <Sun className="w-4 h-4 text-amber-500" />
+            {/* Selector desplegable de Paleta de Colores (Pastel, Clásicos y Gama OLED) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolsMenu(false);
+                  setShowThemeMenu((v) => !v);
+                }}
+                title={`Paleta de colores: ${activeThemeOption.label}`}
+                aria-label="Abrir paleta de colores"
+                className={`h-9 px-2.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition ${
+                  showThemeMenu
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                }`}
+              >
+                <span
+                  className="w-4 h-4 rounded-full border border-slate-300 shrink-0 shadow-inner"
+                  style={{
+                    background: `linear-gradient(135deg, ${activeThemeOption.bgSwatch} 50%, ${activeThemeOption.accentSwatch} 50%)`,
+                  }}
+                />
+                <span className="hidden 2xl:inline">
+                  {activeThemeOption.shortLabel}
+                </span>
+              </button>
+
+              {showThemeMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setShowThemeMenu(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-2xl p-3 z-50 space-y-3 text-xs text-slate-700">
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200">
+                      <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                        <Palette className="w-3.5 h-3.5 text-blue-600" />
+                        Paleta de colores
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowThemeMenu(false)}
+                        className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+                        aria-label="Cerrar paleta"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {(
+                      [
+                        { key: 'pastel', title: 'Gama Pastel (suave)' },
+                        { key: 'classic', title: 'Clásicos' },
+                        { key: 'oled', title: 'Gama OLED (Negro puro #000)' },
+                      ] as const
+                    ).map((section) => (
+                      <div key={section.key} className="space-y-1.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-0.5">
+                          {section.title}
+                        </p>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {VISUAL_THEME_OPTIONS.filter(
+                            (opt) => opt.group === section.key
+                          ).map((opt) => {
+                            const selected = visualTheme === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setVisualTheme(opt.id)}
+                                className={`px-2.5 py-2 rounded-xl border flex items-center gap-2 text-left transition ${
+                                  selected
+                                    ? 'border-blue-600 bg-blue-50 text-blue-800 font-extrabold ring-2 ring-blue-500/25'
+                                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold'
+                                }`}
+                              >
+                                <span
+                                  className="w-4 h-4 rounded-full border border-slate-300 shrink-0 shadow-inner"
+                                  style={{
+                                    background: `linear-gradient(135deg, ${opt.bgSwatch} 50%, ${opt.accentSwatch} 50%)`,
+                                  }}
+                                />
+                                <span className="truncate text-[11px]">
+                                  {opt.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
-              <span className="hidden 2xl:inline">
-                {visualTheme === 'pastel'
-                  ? 'Pastel'
-                  : visualTheme === 'dark'
-                  ? 'Noche'
-                  : 'Día'}
-              </span>
-            </button>
+            </div>
 
             <button
               type="button"
@@ -5702,25 +5786,24 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={cycleVisualTheme}
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setShowThemeMenu(true);
+                      }}
                       className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        {visualTheme === 'pastel' ? (
-                          <Palette className="w-4 h-4 text-indigo-600" />
-                        ) : visualTheme === 'dark' ? (
-                          <Moon className="w-4 h-4 text-amber-400" />
-                        ) : (
-                          <Sun className="w-4 h-4 text-amber-500" />
-                        )}
-                        Modo visual
+                        <Palette className="w-4 h-4 text-blue-600" />
+                        Paleta de colores
                       </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold">
-                        {visualTheme === 'pastel'
-                          ? 'Pastel'
-                          : visualTheme === 'dark'
-                          ? 'Nocturno'
-                          : 'Día'}
+                      <span className="inline-flex items-center gap-1.5 text-[10px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-slate-300"
+                          style={{
+                            background: `linear-gradient(135deg, ${activeThemeOption.bgSwatch} 50%, ${activeThemeOption.accentSwatch} 50%)`,
+                          }}
+                        />
+                        {activeThemeOption.shortLabel}
                       </span>
                     </button>
                     <button

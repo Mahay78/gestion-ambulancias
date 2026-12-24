@@ -19,14 +19,158 @@ const detectInstalledPwa = (): boolean => {
   );
 };
 
-export type VisualTheme = 'pastel' | 'light' | 'dark';
+export type VisualTheme =
+  | 'pastel'
+  | 'pastel-mint'
+  | 'pastel-sand'
+  | 'pastel-lavender'
+  | 'light'
+  | 'dark'
+  | 'oled-cyan'
+  | 'oled-emerald'
+  | 'oled-purple'
+  | 'oled-amber';
+
+export interface VisualThemeOption {
+  id: VisualTheme;
+  label: string;
+  shortLabel: string;
+  group: 'pastel' | 'classic' | 'oled';
+  bgSwatch: string;
+  accentSwatch: string;
+  themeColor: string;
+  isDark: boolean;
+}
+
+export const VISUAL_THEME_OPTIONS: VisualThemeOption[] = [
+  {
+    id: 'pastel',
+    label: 'Pastel Azul',
+    shortLabel: 'Pastel',
+    group: 'pastel',
+    bgSwatch: '#e6eff5',
+    accentSwatch: '#5584bc',
+    themeColor: '#e6eff5',
+    isDark: false,
+  },
+  {
+    id: 'pastel-mint',
+    label: 'Pastel Menta',
+    shortLabel: 'Menta',
+    group: 'pastel',
+    bgSwatch: '#e1efe9',
+    accentSwatch: '#3f8f7a',
+    themeColor: '#e1efe9',
+    isDark: false,
+  },
+  {
+    id: 'pastel-sand',
+    label: 'Pastel Arena',
+    shortLabel: 'Arena',
+    group: 'pastel',
+    bgSwatch: '#eee6db',
+    accentSwatch: '#b47b49',
+    themeColor: '#eee6db',
+    isDark: false,
+  },
+  {
+    id: 'pastel-lavender',
+    label: 'Pastel Lavanda',
+    shortLabel: 'Lavanda',
+    group: 'pastel',
+    bgSwatch: '#ede9f7',
+    accentSwatch: '#7868b8',
+    themeColor: '#ede9f7',
+    isDark: false,
+  },
+  {
+    id: 'light',
+    label: 'Día Claro',
+    shortLabel: 'Día',
+    group: 'classic',
+    bgSwatch: '#f8fafc',
+    accentSwatch: '#2563eb',
+    themeColor: '#f8fafc',
+    isDark: false,
+  },
+  {
+    id: 'dark',
+    label: 'Nocturno',
+    shortLabel: 'Noche',
+    group: 'classic',
+    bgSwatch: '#0f172a',
+    accentSwatch: '#3b82f6',
+    themeColor: '#0b1120',
+    isDark: true,
+  },
+  {
+    id: 'oled-cyan',
+    label: 'OLED Cian',
+    shortLabel: 'OLED Cian',
+    group: 'oled',
+    bgSwatch: '#000000',
+    accentSwatch: '#06b6d4',
+    themeColor: '#000000',
+    isDark: true,
+  },
+  {
+    id: 'oled-emerald',
+    label: 'OLED Esmeralda',
+    shortLabel: 'OLED Verde',
+    group: 'oled',
+    bgSwatch: '#000000',
+    accentSwatch: '#10b981',
+    themeColor: '#000000',
+    isDark: true,
+  },
+  {
+    id: 'oled-purple',
+    label: 'OLED Púrpura',
+    shortLabel: 'OLED Violeta',
+    group: 'oled',
+    bgSwatch: '#000000',
+    accentSwatch: '#a855f7',
+    themeColor: '#000000',
+    isDark: true,
+  },
+  {
+    id: 'oled-amber',
+    label: 'OLED Ámbar',
+    shortLabel: 'OLED Ámbar',
+    group: 'oled',
+    bgSwatch: '#000000',
+    accentSwatch: '#f59e0b',
+    themeColor: '#000000',
+    isDark: true,
+  },
+];
+
+const VALID_THEME_IDS = new Set<VisualTheme>(
+  VISUAL_THEME_OPTIONS.map((t) => t.id)
+);
+
+const ALL_THEME_CLASSES = [
+  'dark-campa',
+  'pastel-campa',
+  'pastel-mint',
+  'pastel-sand',
+  'pastel-lavender',
+  'oled-campa',
+  'oled-cyan',
+  'oled-emerald',
+  'oled-purple',
+  'oled-amber',
+] as const;
+
+export const getVisualThemeOption = (id: VisualTheme): VisualThemeOption =>
+  VISUAL_THEME_OPTIONS.find((t) => t.id === id) || VISUAL_THEME_OPTIONS[0];
 
 const loadInitialVisualTheme = (): VisualTheme => {
   const savedTheme = safeLoadFromStorage<VisualTheme | null>(
     `${STORAGE_KEY}_visualTheme`,
     null
   );
-  if (savedTheme === 'pastel' || savedTheme === 'light' || savedTheme === 'dark') {
+  if (savedTheme && VALID_THEME_IDS.has(savedTheme)) {
     return savedTheme;
   }
   const legacyDark = safeLoadFromStorage<boolean>(`${STORAGE_KEY}_darkMode`, false);
@@ -40,7 +184,8 @@ export const useDevicePreferences = () => {
   const [visualTheme, setVisualTheme] = useState<VisualTheme>(() =>
     loadInitialVisualTheme()
   );
-  const darkMode = visualTheme === 'dark';
+  const activeThemeOption = getVisualThemeOption(visualTheme);
+  const darkMode = activeThemeOption.isDark;
   const [largeText, setLargeText] = useState<boolean>(() =>
     safeLoadFromStorage<boolean>(`${STORAGE_KEY}_largeText`, false)
   );
@@ -69,26 +214,44 @@ export const useDevicePreferences = () => {
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('dark-campa', visualTheme === 'dark');
-      document.documentElement.classList.toggle('pastel-campa', visualTheme === 'pastel');
+      const root = document.documentElement;
+      root.classList.remove(...ALL_THEME_CLASSES);
+
+      const option = getVisualThemeOption(visualTheme);
+      if (option.group === 'pastel') {
+        root.classList.add('pastel-campa');
+        if (visualTheme !== 'pastel') {
+          root.classList.add(visualTheme);
+        }
+      } else if (option.group === 'oled') {
+        root.classList.add('dark-campa', 'oled-campa', visualTheme);
+      } else if (visualTheme === 'dark') {
+        root.classList.add('dark-campa');
+      }
+
+      const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+      if (metaThemeColor) {
+        metaThemeColor.setAttribute('content', option.themeColor);
+      }
+
       safeSaveToStorage(`${STORAGE_KEY}_visualTheme`, visualTheme);
-      safeSaveToStorage(`${STORAGE_KEY}_darkMode`, visualTheme === 'dark');
+      safeSaveToStorage(`${STORAGE_KEY}_darkMode`, option.isDark);
     }
   }, [visualTheme]);
 
   const setDarkMode = (value: boolean | ((prev: boolean) => boolean)) => {
     setVisualTheme((prev) => {
-      const prevDark = prev === 'dark';
+      const prevDark = getVisualThemeOption(prev).isDark;
       const nextDark = typeof value === 'function' ? value(prevDark) : value;
-      return nextDark ? 'dark' : 'pastel';
+      return nextDark ? 'oled-cyan' : 'pastel';
     });
   };
 
   const cycleVisualTheme = () => {
     setVisualTheme((prev) => {
-      if (prev === 'pastel') return 'dark';
-      if (prev === 'dark') return 'light';
-      return 'pastel';
+      const idx = VISUAL_THEME_OPTIONS.findIndex((t) => t.id === prev);
+      const next = VISUAL_THEME_OPTIONS[(idx + 1) % VISUAL_THEME_OPTIONS.length];
+      return next.id;
     });
   };
 
