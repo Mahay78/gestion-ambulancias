@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ambulance,
   SharedBoardCategory,
@@ -37,6 +37,7 @@ interface SharedBoardViewProps {
   realtimeLive?: boolean;
   syncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
   syncError?: string;
+  initialSearchQuery?: string;
   onOpenCloudSync?: () => void;
   onAddNotice: (params: {
     text: string;
@@ -84,6 +85,7 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
   realtimeLive = false,
   syncStatus = 'idle',
   syncError = '',
+  initialSearchQuery = '',
   onOpenCloudSync,
   onAddNotice,
   onToggleDone,
@@ -106,9 +108,17 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'Todas' | SharedBoardCategory>(
     'Todas'
   );
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string>('');
+
+  useEffect(() => {
+    if (initialSearchQuery) {
+      setSearchQuery(initialSearchQuery);
+      setViewMode('pending');
+      setCategoryFilter('Todas');
+    }
+  }, [initialSearchQuery]);
 
   const { pending, resolved } = useMemo(
     () => partitionAndSortSharedBoard(notices),
@@ -434,8 +444,19 @@ export const SharedBoardView: React.FC<SharedBoardViewProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Buscar en el tablón..."
-              className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full pl-8 pr-8 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700"
+                title="Mostrar todo el tablón"
+                aria-label="Limpiar búsqueda"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 

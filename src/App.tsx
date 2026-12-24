@@ -169,11 +169,13 @@ import {
 } from './utils/workOrderEnhancements';
 import { resolveChecklistItemsInPlace } from './utils/pizarraResolution';
 import {
+  VehicleMissingSummaryItem,
   createSharedBoardNotice,
   partitionAndSortSharedBoard,
   softDeleteSharedBoardNotice,
   toggleSharedBoardNoticeDone,
   toggleSharedBoardNoticePin,
+  upsertVehicleMissingSummaryOnSharedBoard,
 } from './utils/sharedBoard';
 import {
   UnifiedAlert,
@@ -330,6 +332,12 @@ export function App() {
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string>('');
   const [activeTab, setActiveTab] = useState<ActiveTab>('pizarra');
+  const [boardSearchFilter, setBoardSearchFilter] = useState<string>('');
+  useEffect(() => {
+    if (activeTab !== 'board' && boardSearchFilter) {
+      setBoardSearchFilter('');
+    }
+  }, [activeTab, boardSearchFilter]);
   const [fleetSubTab, setFleetSubTab] = useState<'vehicles' | 'preventive'>('vehicles');
   const [ordersSubTab, setOrdersSubTab] = useState<'orders' | 'workshops'>('orders');
   const [currentRole, setCurrentRole] = useState<UserRole>(() =>
@@ -4223,6 +4231,29 @@ export function App() {
     );
   };
 
+  const handleSendUnitToSharedBoard = (
+    ambulance: Ambulance,
+    items: VehicleMissingSummaryItem[]
+  ) => {
+    const res = upsertVehicleMissingSummaryOnSharedBoard(sharedBoard, {
+      ambulance,
+      items,
+      actorLabel: activeActorLabel,
+    });
+    if (res.action !== 'noop') {
+      setSharedBoard(res.notices);
+      pushSharedBoardImmediately(res.notices);
+      logAudit(
+        'Pizarra → Tablón',
+        `${ambulance.code} (${ambulance.plate})`,
+        res.action === 'resolved'
+          ? 'Marcado como al día en el Tablón'
+          : `${res.action === 'updated' ? 'Actualizado' : 'Publicado'} con ${res.itemCount} pendiente(s)`
+      );
+    }
+    return { action: res.action, itemCount: res.itemCount };
+  };
+
   // --- Handlers Centro de Alertas (limpieza inmediata sincronizada + resolución rápida) ---
   const pushDismissedAlertsImmediately = (nextDismissed: DismissedAlertRecord[]) => {
     if (!cloudConfig.enabled || !isOnline) return;
@@ -5566,6 +5597,13 @@ export function App() {
                   : `${faultCount} incidencia(s) enviadas a Pizarra`
               );
             }}
+            sharedBoardNotices={sharedBoard}
+            onSendUnitToSharedBoard={handleSendUnitToSharedBoard}
+            onOpenSharedBoardForUnit={(ambCode) => {
+              setBoardSearchFilter(ambCode);
+              setActiveTab('board');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             closedReports={closedReports}
           />
         )}
@@ -5580,6 +5618,7 @@ export function App() {
             realtimeLive={realtimeLive}
             syncStatus={boardSyncStatus}
             syncError={boardSyncError}
+            initialSearchQuery={boardSearchFilter}
             onOpenCloudSync={() => setShowBackupModal(true)}
             onAddNotice={handleAddSharedBoardNotice}
             onToggleDone={handleToggleSharedBoardDone}

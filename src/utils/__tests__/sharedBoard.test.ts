@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSharedBoardNotice,
+  findActiveVehicleSummaryNotice,
   partitionAndSortSharedBoard,
   softDeleteSharedBoardNotice,
   toggleSharedBoardNoticeDone,
   toggleSharedBoardNoticePin,
+  upsertVehicleMissingSummaryOnSharedBoard,
 } from '../sharedBoard';
 import { mergeCollectionBidirectionalWithStats } from '../syncMerge';
 import { stripUndefinedDeep } from '../firebaseSync';
@@ -131,5 +133,111 @@ describe('sharedBoard notices (Tablón Común)', () => {
     expect(cleaned).toEqual({
       items: [{ id: '1', nested: { a: 1 }, arr: [1, 2] }],
     });
+  });
+
+  it('upserts a single clean vehicle missing-items summary without duplicating or overwriting manual notices', () => {
+    const amb = { id: 'amb-5', code: 'AMB-05', plate: '1234 ABC' };
+    const manualNotice = createSharedBoardNotice({
+      text: 'Recoger copia de llaves de AMB-05',
+      category: 'Aviso Flota',
+      urgent: false,
+      ambulanceId: amb.id,
+      createdBy: 'Operador',
+      nowIso: '2026-12-24T08:00:00.000Z',
+    });
+
+    // 1. Create summary
+    const res1 = upsertVehicleMissingSummaryOnSharedBoard([manualNotice], {
+      ambulance: amb,
+      actorLabel: 'Encargado (Fran)',
+      nowIso: '2026-12-24T08:10:00.000Z',
+      items: [
+        {
+          category: 'Documento',
+          urgency: 'critical',
+          title: 'ITV (vence en 5d)',
+          detail: 'Fecha límite: 2026-12-29',
+        },
+        {
+          category: 'Dotación',
+          urgency: 'warning',
+          title: 'Falta dotación: Botiquín',
+          detail: 'A bordo: 0 / Requeridas: 2',
+        },
+        {
+          category: 'Nota Pizarra',
+          urgency: 'warning',
+          title: 'Revisar sirena',
+        },
+      ],
+    });
+
+    expect(res1.action).toBe('created');
+    expect(res1.itemCount).toBe(3);
+    expect(res1.notices).toHaveLength(2);
+    const createdSummary = findActiveVehicleSummaryNotice(res1.notices, amb.id);
+    expect(createdSummary).toBeDefined();
+    expect(createdSummary?.category).toBe('Falta material / Compra');
+    expect(createdSummary?.urgent).toBe(true);
+    expect(createdSummary?.text).toBe(
+      [
+        '📋 Qué le falta a AMB-05 (1234 ABC):',
+        '• Falta dotación: Botiquín (0/2)',
+        '• ITV (vence en 5d)',
+        '• Revisar sirena',
+      ].join('\n')
+    );
+    expect(Object.values(createdSummary!).some((v) => v === undefined)).toBe(false);
+
+    // 2. Update same vehicle summary in place (no duplicate, manual notice untouched)
+    const res2 = upsertVehicleMissingSummaryOnSharedBoard(res1.notices, {
+      ambulance: amb,
+      actorLabel: 'Encargado (Tania)',
+      nowIso: '2026-12-24T09:00:00.000Z',
+      items: [
+        {
+          category: 'Checklist / Parte',
+          urgency: 'warning',
+          title: 'Avería: Luz de cruce izquierda',
+        },
+      ],
+    });
+
+    expect(res2.action).toBe('updated');
+    expect(res2.noticeId).toBe(createdSummary?.id);
+    expect(res2.notices).toHaveLength(2);
+    const updatedSummary = findActiveVehicleSummaryNotice(res2.notices, amb.id);
+    expect(updatedSummary?.category).toBe('Taller / Gestión');
+    expect(updatedSummary?.urgent).toBe(false);
+    expect(updatedSummary?.updatedAt).toBe('2026-12-24T09:00:00.000Z');
+    expect(updatedSummary?.text).toBe(
+      '📋 Qué le falta a AMB-05 (1234 ABC):\n• Avería: Luz de cruce izquierda'
+    );
+    expect(res2.notices.find((n) => n.id === manualNotice.id)?.text).toBe(
+      manualNotice.text
+    );
+
+    // 3. Passing 0 items marks the open vehicle summary as resolved
+    const res3 = upsertVehicleMissingSummaryOnSharedBoard(res2.notices, {
+      ambulance: amb,
+      actorLabel: 'Encargado (Tania)',
+      nowIso: '2026-12-24T10:00:00.000Z',
+      items: [],
+    });
+
+    expect(res3.action).toBe('resolved');
+    expect(findActiveVehicleSummaryNotice(res3.notices, amb.id)).toBeUndefined();
+    const resolvedSummary = res3.notices.find((n) => n.id === createdSummary?.id);
+    expect(resolvedSummary?.done).toBe(true);
+    expect(resolvedSummary?.resolutionNote).toBe('Unidad al día en Pizarra');
+
+    // 4. Passing 0 items again is a noop
+    const res4 = upsertVehicleMissingSummaryOnSharedBoard(res3.notices, {
+      ambulance: amb,
+      actorLabel: 'Encargado (Tania)',
+      nowIso: '2026-12-24T10:05:00.000Z',
+      items: [],
+    });
+    expect(res4.action).toBe('noop');
   });
 });

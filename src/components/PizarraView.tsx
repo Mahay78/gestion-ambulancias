@@ -6,11 +6,16 @@ import {
   ExternalWorkshop,
   FleetChecklist,
   PreventiveSchedule,
+  SharedBoardNotice,
   SparePart,
   WorkOrder,
   WorkOrderPriority,
   WorkOrderStatus,
 } from '../types';
+import {
+  VehicleMissingSummaryItem,
+  findActiveVehicleSummaryNotice,
+} from '../utils/sharedBoard';
 import { collectAllDocumentAlerts } from '../utils/expiryAlerts';
 import { getLocalDateString } from '../utils/dateUtils';
 import { detectActiveWarranties } from '../utils/warrantyDetector';
@@ -52,6 +57,7 @@ import {
   Sparkles,
   Building2,
   Clock,
+  Megaphone,
   X,
 } from 'lucide-react';
 
@@ -348,6 +354,12 @@ interface PizarraViewProps {
     markAmbulanceAvailable: boolean
   ) => void;
   onSubmitQuickInspection?: (checklist: Omit<FleetChecklist, 'id'>) => void;
+  sharedBoardNotices?: SharedBoardNotice[];
+  onSendUnitToSharedBoard?: (
+    ambulance: Ambulance,
+    items: VehicleMissingSummaryItem[]
+  ) => { action: 'created' | 'updated' | 'resolved' | 'noop'; itemCount: number };
+  onOpenSharedBoardForUnit?: (ambulanceCode: string) => void;
   currentRole?: string;
   closedReports?: ClosedReportRecord[];
 }
@@ -372,6 +384,9 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   onCloseWorkOrder,
   onCloseWorkOrderWithDetails,
   onSubmitQuickInspection,
+  sharedBoardNotices = [],
+  onSendUnitToSharedBoard,
+  onOpenSharedBoardForUnit,
   currentRole = 'Encargado',
   closedReports = [],
 }) => {
@@ -418,6 +433,10 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   const [showQuickInspectionModal, setShowQuickInspectionModal] =
     useState<boolean>(false);
   const [inspectionNotice, setInspectionNotice] = useState<string>('');
+  const [boardNotice, setBoardNotice] = useState<{
+    text: string;
+    ambulanceCode: string;
+  } | null>(null);
   const [closingWo, setClosingWo] = useState<WorkOrder | null>(null);
   const [inlinePartWoId, setInlinePartWoId] = useState<string | null>(null);
   const [inlinePartId, setInlinePartId] = useState<string>('');
@@ -476,6 +495,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     setAttachPartsDraft([]);
     setSentWoNotice(null);
     setInspectionNotice('');
+    setBoardNotice(null);
     setInlinePartWoId(null);
     setShowQuickSendModal(false);
     setShowQuickInspectionModal(false);
@@ -533,6 +553,35 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
     unitSummaries.find((u) => u.amb.id === selectedAmbId) ||
     filteredSummaries[0] ||
     unitSummaries[0];
+
+  const activeUnitMissingForBoard = useMemo<VehicleMissingSummaryItem[]>(() => {
+    if (!activeUnit) return [];
+    const fromTodos: VehicleMissingSummaryItem[] = activeUnit.autoTodos
+      .filter((t) => t.category !== 'Orden Taller')
+      .map((t) => ({
+        category: t.category,
+        urgency: t.urgency,
+        title: t.title,
+        detail: t.detail,
+      }));
+    const fromManual: VehicleMissingSummaryItem[] = activeUnit.manualTasks
+      .filter((t) => !t.done)
+      .map((t) => ({
+        category: 'Nota Pizarra',
+        urgency: 'warning',
+        title: t.text,
+      }));
+    return [...fromTodos, ...fromManual];
+  }, [activeUnit]);
+
+  const hasActiveBoardSummary = useMemo(
+    () =>
+      Boolean(
+        activeUnit &&
+          findActiveVehicleSummaryNotice(sharedBoardNotices, activeUnit.amb.id)
+      ),
+    [activeUnit, sharedBoardNotices]
+  );
 
   const selectableBreakdowns = useMemo<PizarraTodoItem[]>(() => {
     if (!activeUnit) return [];
@@ -920,6 +969,65 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                       {activeUnit.totalPending}
                     </strong>
                   </span>
+                  {onSendUnitToSharedBoard && (
+                    <button
+                      type="button"
+                      disabled={
+                        activeUnitMissingForBoard.length === 0 &&
+                        !hasActiveBoardSummary
+                      }
+                      onClick={() => {
+                        const res = onSendUnitToSharedBoard(
+                          activeUnit.amb,
+                          activeUnitMissingForBoard
+                        );
+                        if (res.action === 'created') {
+                          setBoardNotice({
+                            text: `✅ ${activeUnit.amb.code} pasado al Tablón (${res.itemCount} pendiente${res.itemCount === 1 ? '' : 's'}).`,
+                            ambulanceCode: activeUnit.amb.code,
+                          });
+                        } else if (res.action === 'updated') {
+                          setBoardNotice({
+                            text: `🔄 Tablón actualizado para ${activeUnit.amb.code} (${res.itemCount} pendiente${res.itemCount === 1 ? '' : 's'}).`,
+                            ambulanceCode: activeUnit.amb.code,
+                          });
+                        } else if (res.action === 'resolved') {
+                          setBoardNotice({
+                            text: `✅ ${activeUnit.amb.code} marcado como al día en el Tablón.`,
+                            ambulanceCode: activeUnit.amb.code,
+                          });
+                        }
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px] ${
+                        activeUnitMissingForBoard.length === 0 &&
+                        !hasActiveBoardSummary
+                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed shadow-none'
+                          : activeUnitMissingForBoard.length === 0 &&
+                            hasActiveBoardSummary
+                          ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                      }`}
+                      title={
+                        activeUnitMissingForBoard.length === 0 &&
+                        !hasActiveBoardSummary
+                          ? 'Esta unidad está al día, no le falta nada'
+                          : activeUnitMissingForBoard.length === 0 &&
+                            hasActiveBoardSummary
+                          ? 'Esta unidad ya está al día: cerrar su ficha en el Tablón'
+                          : hasActiveBoardSummary
+                          ? 'Actualizar en el Tablón lo que le falta a esta unidad (sin duplicar)'
+                          : 'Pasar al Tablón Común una ficha con lo que le falta a esta unidad'
+                      }
+                    >
+                      <Megaphone className="w-3.5 h-3.5" />
+                      {activeUnitMissingForBoard.length === 0 &&
+                      hasActiveBoardSummary
+                        ? 'Cerrar en Tablón'
+                        : hasActiveBoardSummary
+                        ? 'Actualizar Tablón'
+                        : 'Pasar al Tablón'}
+                    </button>
+                  )}
                   {onSubmitQuickInspection && (
                     <button
                       type="button"
@@ -947,6 +1055,34 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
             </div>
 
             <div className="p-4 sm:p-5 space-y-5 text-xs">
+              {boardNotice && (
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-xs">{boardNotice.text}</span>
+                  <div className="flex items-center gap-1.5">
+                    {onOpenSharedBoardForUnit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const code = boardNotice.ambulanceCode;
+                          setBoardNotice(null);
+                          onOpenSharedBoardForUnit(code);
+                        }}
+                        className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
+                      >
+                        Ver en Tablón →
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setBoardNotice(null)}
+                      className="text-indigo-700 hover:text-indigo-950 p-1"
+                      aria-label="Cerrar aviso del Tablón"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
               {inspectionNotice && (
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center justify-between gap-2">
                   <span className="font-bold text-xs">{inspectionNotice}</span>
