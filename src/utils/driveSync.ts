@@ -534,3 +534,68 @@ export const markUnitReportImportedInDrive = async (reportId: string): Promise<v
     // ignorar
   }
 };
+
+export const sendEmailViaDriveWebhook = async (params: {
+  to: string;
+  subject: string;
+  body: string;
+}): Promise<{ ok: boolean; error?: string }> => {
+  const webhookUrl = getDriveWebhookUrl();
+  if (!webhookUrl) {
+    return { ok: false, error: 'Webhook de Google Apps Script no configurado.' };
+  }
+  const to = params.to.trim();
+  const subject = params.subject.trim();
+  const body = params.body.trim();
+  if (!to || !subject || !body) {
+    return { ok: false, error: 'Faltan destinatario, asunto o cuerpo del correo.' };
+  }
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        token: getDriveSecretToken(),
+        action: 'send_email',
+        to,
+        subject,
+        body,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: `HTTP ${res.status} al enviar correo por Apps Script.`,
+      };
+    }
+    const data = (await res.json()) as { ok?: boolean; error?: string };
+    if (!data.ok) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          'Tu Apps Script aún no tiene la acción send_email. Puedes usar «Abrir en mi correo» o añadir el bloque send_email en Apps Script.',
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Error de red enviando correo por Apps Script.',
+    };
+  }
+};
+
+export const APPS_SCRIPT_EMAIL_SNIPPET = `if (payload.action === 'send_email') {
+  MailApp.sendEmail({
+    to: String(payload.to || '').trim(),
+    subject: String(payload.subject || 'Ambu-lzflota').trim(),
+    body: String(payload.body || '').trim(),
+    name: 'Ambu-lzflota'
+  });
+  return jsonResponse({ ok: true });
+}`;
+

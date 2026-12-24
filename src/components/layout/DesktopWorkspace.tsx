@@ -64,19 +64,19 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const [windowsState, setWindowsState] = useState<
     Record<DesktopWindowId, DesktopWindowState>
   >(() => {
-    const saved = safeLoadFromStorage<Record<
-      DesktopWindowId,
-      DesktopWindowState
-    > | null>(LAYOUT_STORAGE_KEY, null);
-    if (saved && saved.pizarra && saved.board) {
-      return saved;
-    }
-    return buildDesktopLayoutPreset(
+    const defaults = buildDesktopLayoutPreset(
       'mosaic',
       typeof window !== 'undefined' ? Math.max(720, window.innerWidth - 240) : 1120,
       typeof window !== 'undefined' ? Math.max(480, window.innerHeight - 170) : 640,
       allowedIds
     );
+    const saved = safeLoadFromStorage<Partial<
+      Record<DesktopWindowId, DesktopWindowState>
+    > | null>(LAYOUT_STORAGE_KEY, null);
+    if (saved && saved.pizarra && saved.board) {
+      return { ...defaults, ...saved };
+    }
+    return defaults;
   });
 
   const [activeWindowId, setActiveWindowId] = useState<DesktopWindowId>('pizarra');

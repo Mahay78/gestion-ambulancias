@@ -2490,6 +2490,147 @@ export function App() {
       };
     }
 
+    if (action.type === 'add_board_notice') {
+      handleAddSharedBoardNotice({
+        text: action.text,
+        category: action.category,
+        urgent: action.urgent,
+        pinned: action.urgent,
+        ambulanceId: action.ambulanceId,
+      });
+      logAudit(
+        'Aviso Tablón (IA)',
+        action.ambulanceCode || 'Tablón Común',
+        `${action.urgent ? '[URGENTE] ' : ''}${action.text}`
+      );
+      return {
+        ok: true,
+        message: `Aviso publicado en el Tablón Común${
+          action.ambulanceCode ? ` (${action.ambulanceCode})` : ''
+        }.`,
+      };
+    }
+
+    if (action.type === 'send_unit_to_board') {
+      const amb = activeAmbulances.find((a) => a.id === action.ambulanceId);
+      if (!amb) {
+        return { ok: false, message: 'No se encontró la ambulancia.' };
+      }
+      const todos = collectUnitTodos(
+        amb,
+        activeWorkOrders,
+        activeChecklists,
+        activePreventiveSchedules,
+        today
+      );
+      const summaryItems = todos.map((t) => ({
+        category: t.category,
+        title: t.title,
+        urgency: t.urgency,
+      }));
+      const res = handleSendUnitToSharedBoard(amb, summaryItems);
+      if (res.action === 'noop') {
+        return {
+          ok: true,
+          message: `${amb.code} está al día y no tiene pendientes para pasar al Tablón.`,
+        };
+      }
+      return {
+        ok: true,
+        message:
+          res.action === 'resolved'
+            ? `${amb.code} marcada como al día en el Tablón Común.`
+            : `${amb.code} ${
+                res.action === 'updated' ? 'actualizada' : 'publicada'
+              } en el Tablón con ${res.itemCount} pendiente(s).`,
+      };
+    }
+
+    if (action.type === 'complete_board_notice') {
+      const notice = sharedBoard.find(
+        (n) => n.id === action.noticeId && !n.done && !n.deletedAt
+      );
+      if (!notice) {
+        return {
+          ok: false,
+          message: 'El aviso ya estaba cerrado o no se encontró en el Tablón.',
+        };
+      }
+      handleToggleSharedBoardDone(notice.id, true);
+      logAudit('Tablón marcado Hecho (IA)', 'Tablón Común', notice.text.slice(0, 80));
+      return {
+        ok: true,
+        message: 'Aviso marcado como Hecho en el Tablón Común.',
+      };
+    }
+
+    if (action.type === 'update_ambulance_status') {
+      const amb = activeAmbulances.find((a) => a.id === action.ambulanceId);
+      if (!amb) {
+        return { ok: false, message: 'No se encontró la ambulancia.' };
+      }
+      handleUpdateAmbulanceStatus(amb.id, action.status);
+      logAudit(
+        'Estado unidad cambiado (IA)',
+        amb.code,
+        `${amb.status} → ${action.status}`
+      );
+      return {
+        ok: true,
+        message: `${amb.code} marcada como ${action.status}.`,
+      };
+    }
+
+    if (action.type === 'restock_vehicle_part') {
+      const amb = activeAmbulances.find((a) => a.id === action.ambulanceId);
+      const part = activeSpareParts.find((p) => p.id === action.partId);
+      if (!amb || !part) {
+        return { ok: false, message: 'Unidad o repuesto no encontrado.' };
+      }
+      if (part.stockQuantity < action.quantity) {
+        return {
+          ok: false,
+          message: `Stock insuficiente para ${part.name} (disponible: ${part.stockQuantity} uds.).`,
+        };
+      }
+      for (let i = 0; i < action.quantity; i += 1) {
+        handleRestockVehiclePart(amb.id, part.id);
+      }
+      logAudit(
+        'Reposición dotación (IA)',
+        amb.code,
+        `${action.quantity}× ${part.name}`
+      );
+      return {
+        ok: true,
+        message: `Repuesto ${action.quantity}× ${part.name} en ${amb.code}.`,
+      };
+    }
+
+    if (action.type === 'send_whatsapp') {
+      logAudit(
+        'WhatsApp preparado (IA)',
+        action.recipientName,
+        action.message.slice(0, 90)
+      );
+      return {
+        ok: true,
+        message: `WhatsApp abierto para ${action.recipientName}.`,
+      };
+    }
+
+    if (action.type === 'send_email') {
+      logAudit(
+        'Correo enviado/abierto (IA)',
+        action.to || action.recipientName,
+        action.subject
+      );
+      return {
+        ok: true,
+        message: `Correo procesado para ${action.to || action.recipientName}.`,
+      };
+    }
+
     return { ok: false, message: 'Acción no reconocida.' };
   };
 
@@ -5284,6 +5425,41 @@ export function App() {
             render: () => renderChecklistView(),
           },
         ]),
+    {
+      id: 'ai',
+      title: 'Agente IA · 12 acciones',
+      shortTitle: 'Agente IA',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      render: () => (
+        <div className="h-full min-h-[420px]">
+          <AiAssistantModal
+            embedded
+            fleetContext={{
+              ambulances: activeAmbulances,
+              workshops: activeWorkshops,
+              workOrders: activeWorkOrders,
+              checklists: activeChecklists,
+              preventiveSchedules: activePreventiveSchedules,
+              spareParts: activeSpareParts,
+              sharedBoard,
+              defaultEmail: firebaseUserEmail || undefined,
+            }}
+            currentRole={currentRole}
+            cloudSyncEnabled={cloudConfig.enabled}
+            onSaveSharedGeminiKey={(newKey) =>
+              saveSharedGeminiApiKeyToFirebase(
+                newKey,
+                currentRole,
+                cloudConfig.firebaseProjectId || DEFAULT_FIREBASE_CONFIG.projectId,
+                cloudConfig.firebaseApiKey || DEFAULT_FIREBASE_CONFIG.apiKey
+              )
+            }
+            onExecuteAiAction={handleExecuteAiAction}
+            onClose={() => setShowAiModal(false)}
+          />
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -6847,11 +7023,20 @@ export function App() {
         </div>
       </footer>
 
-      {/* Botón flotante global de Copiloto IA (solo tablet/escritorio; en móvil va en la cabecera para no tapar controles) */}
+      {/* Botón flotante global de Agente IA (solo tablet/escritorio; en móvil va en la cabecera para no tapar controles) */}
       <button
         type="button"
-        onClick={() => setShowAiModal(true)}
-        title="Abrir Copiloto IA de Flota"
+        onClick={() => {
+          if (isWindowsModeActive) {
+            setWindowFocusRequest((prev) => ({
+              id: 'ai',
+              seq: (prev?.seq || 0) + 1,
+            }));
+          } else {
+            setShowAiModal(true);
+          }
+        }}
+        title="Abrir Agente IA de Flota (12 acciones + WhatsApp y Correo)"
         className={`hidden md:flex fixed ${
           isWindowsModeActive
             ? 'bottom-14 lg:bottom-[86px]'
@@ -6859,7 +7044,7 @@ export function App() {
         } right-5 z-40 px-4 py-2.5 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden`}
       >
         <Sparkles className="w-4 h-4" />
-        <span>Copiloto IA</span>
+        <span>Agente IA</span>
       </button>
 
       {showAiModal && (
@@ -6872,6 +7057,8 @@ export function App() {
               checklists: activeChecklists,
               preventiveSchedules: activePreventiveSchedules,
               spareParts: activeSpareParts,
+              sharedBoard,
+              defaultEmail: firebaseUserEmail || undefined,
             }}
             currentRole={currentRole}
             cloudSyncEnabled={cloudConfig.enabled}

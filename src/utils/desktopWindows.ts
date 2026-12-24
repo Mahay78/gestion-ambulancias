@@ -5,7 +5,8 @@ export type DesktopWindowId =
   | 'fleet'
   | 'parts'
   | 'dashboard'
-  | 'checklist';
+  | 'checklist'
+  | 'ai';
 
 export type DesktopLayoutPreset = 'mosaic' | 'split' | 'cascade';
 
@@ -86,6 +87,11 @@ export const buildDesktopLayoutPreset = (
     parts: base('parts', 4),
     dashboard: base('dashboard', 5),
     checklist: base('checklist', 6),
+    ai: {
+      ...base('ai', 7),
+      width: Math.min(460, W - pad * 2),
+      height: Math.min(560, H - pad * 2),
+    },
   };
 
   const canWorkOrders = allowedIds.includes('workorders');

@@ -1,7 +1,9 @@
 import {
   Ambulance,
+  AmbulanceStatus,
   DocumentType,
   ExternalWorkshop,
+  SharedBoardCategory,
   SparePart,
   WorkOrder,
   WorkOrderPriority,
@@ -66,7 +68,208 @@ export type AiProposedAction =
       warranty: string;
       markAvailable: boolean;
       summary: string;
+    }
+  | {
+      type: 'add_board_notice';
+      requiresManager: false;
+      text: string;
+      category: SharedBoardCategory;
+      urgent: boolean;
+      ambulanceId?: string;
+      ambulanceCode?: string;
+      summary: string;
+    }
+  | {
+      type: 'send_unit_to_board';
+      requiresManager: false;
+      ambulanceId: string;
+      ambulanceCode: string;
+      summary: string;
+    }
+  | {
+      type: 'complete_board_notice';
+      requiresManager: false;
+      noticeId: string;
+      noticeText: string;
+      summary: string;
+    }
+  | {
+      type: 'update_ambulance_status';
+      requiresManager: true;
+      ambulanceId: string;
+      ambulanceCode: string;
+      status: AmbulanceStatus;
+      summary: string;
+    }
+  | {
+      type: 'restock_vehicle_part';
+      requiresManager: false;
+      ambulanceId: string;
+      ambulanceCode: string;
+      partId: string;
+      partName: string;
+      quantity: number;
+      summary: string;
+    }
+  | {
+      type: 'send_whatsapp';
+      requiresManager: false;
+      recipientName: string;
+      phone?: string;
+      message: string;
+      summary: string;
+    }
+  | {
+      type: 'send_email';
+      requiresManager: false;
+      recipientName: string;
+      to: string;
+      subject: string;
+      body: string;
+      summary: string;
     };
+
+export const normalizeSpanishPhone = (raw?: string): string => {
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 9 && /^[6789]/.test(digits)) {
+    return `34${digits}`;
+  }
+  return digits;
+};
+
+export const buildWhatsAppShareUrl = (message: string, phone?: string): string => {
+  const cleanPhone = normalizeSpanishPhone(phone);
+  const encoded = encodeURIComponent(message);
+  return cleanPhone
+    ? `https://wa.me/${cleanPhone}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+};
+
+export const buildMailtoShareUrl = (
+  to: string,
+  subject: string,
+  body: string
+): string => {
+  const params = new URLSearchParams();
+  if (subject.trim()) params.set('subject', subject.trim());
+  if (body.trim()) params.set('body', body.trim());
+  return `mailto:${encodeURIComponent(to.trim())}?${params.toString()}`;
+};
+
+export const buildShoppingListSummary = (ctx: FleetContextData): string => {
+  const lowStock = ctx.spareParts.filter(
+    (p) => p.stockQuantity <= p.minStockAlert
+  );
+  const boardBuys = (ctx.sharedBoard || []).filter(
+    (n) =>
+      !n.done &&
+      !n.deletedAt &&
+      (n.category === 'Falta material / Compra' ||
+        /falta|comprar|pedir|material|dotaci[oó]n/i.test(n.text))
+  );
+  const onboardMissing = ctx.ambulances.flatMap((a) =>
+    (a.onboardParts || [])
+      .filter((p) => p.currentQty < p.requiredQty || p.status === 'Falta')
+      .map((p) => `${p.partName} (${a.code}: ${p.currentQty}/${p.requiredQty})`)
+  );
+
+  const lines: string[] = [
+    `🛒 *LISTA DE COMPRA Y REPOSICIÓN — AMBU-LZFLOTA (${getLocalDateString()})*`,
+  ];
+
+  if (boardBuys.length > 0) {
+    lines.push('', `📢 *Apuntado en Tablón Común (${boardBuys.length}):*`);
+    boardBuys.slice(0, 15).forEach((n) => {
+      const amb = n.ambulanceId
+        ? ctx.ambulances.find((a) => a.id === n.ambulanceId)
+        : undefined;
+      lines.push(`• ${n.urgent ? '🚨 ' : ''}${amb ? `[${amb.code}] ` : ''}${n.text}`);
+    });
+  }
+
+  if (lowStock.length > 0) {
+    lines.push('', `📦 *Almacén bajo mínimo (${lowStock.length}):*`);
+    lowStock.slice(0, 15).forEach((p) => {
+      const needed = Math.max(1, p.minStockAlert * 2 - p.stockQuantity);
+      lines.push(
+        `• ${p.name} — Quedan ${p.stockQuantity} (mín. ${p.minStockAlert} · pedir aprox. ${needed} uds.)`
+      );
+    });
+  }
+
+  if (onboardMissing.length > 0) {
+    lines.push('', `🚑 *Dotación faltante en unidades (${onboardMissing.length}):*`);
+    onboardMissing.slice(0, 15).forEach((item) => lines.push(`• ${item}`));
+  }
+
+  if (boardBuys.length === 0 && lowStock.length === 0 && onboardMissing.length === 0) {
+    lines.push('', '✅ No hay compras ni reposiciones pendientes ahora mismo.');
+  }
+
+  return lines.join('\n');
+};
+
+export const buildLocalShiftHandoverText = (ctx: FleetContextData): string => {
+  const today = getLocalDateString();
+  const avail = ctx.ambulances.filter((a) => a.status === 'Disponible').length;
+  const inShop = ctx.ambulances.filter((a) => a.status === 'En taller');
+  const out = ctx.ambulances.filter((a) => a.status === 'Fuera de servicio');
+  const openOrders = ctx.workOrders.filter((w) => w.status !== 'Cerrada');
+  const docAlerts = collectAllDocumentAlerts(ctx.ambulances).filter(
+    (a) => a.daysRemaining <= 15
+  );
+  const pendingBoard = (ctx.sharedBoard || []).filter(
+    (n) => !n.done && !n.deletedAt
+  );
+  const urgentBoard = pendingBoard.filter((n) => n.urgent);
+
+  const lines: string[] = [
+    `🚑 *PARTE DE RELEVO — AMBU-LZFLOTA (${today})*`,
+    `• Operativas: *${avail}/${ctx.ambulances.length}* disponibles · ${inShop.length} en taller · ${out.length} fuera de servicio`,
+  ];
+
+  if (inShop.length > 0) {
+    lines.push('', `🔧 *En taller (${inShop.length}):*`);
+    inShop.forEach((a) => {
+      const wo = openOrders.find((w) => w.ambulanceId === a.id);
+      const ws = wo ? ctx.workshops.find((s) => s.id === wo.workshopId) : undefined;
+      const days = wo ? getWorkOrderDaysOpen(wo, today) : 0;
+      lines.push(
+        `• *${a.code}* (${a.plate})${ws ? ` — ${ws.name}` : ''}${wo ? ` · ${wo.title} (${days}d)` : ''}`
+      );
+    });
+  }
+
+  if (pendingBoard.length > 0) {
+    lines.push(
+      '',
+      `📢 *Tablón Común (${pendingBoard.length} pendientes${urgentBoard.length ? `, ${urgentBoard.length} urgentes` : ''}):*`
+    );
+    pendingBoard.slice(0, 8).forEach((n) => {
+      const amb = n.ambulanceId
+        ? ctx.ambulances.find((a) => a.id === n.ambulanceId)
+        : undefined;
+      lines.push(`• ${n.urgent ? '🚨 ' : ''}${amb ? `[${amb.code}] ` : ''}${n.text}`);
+    });
+  }
+
+  if (docAlerts.length > 0) {
+    lines.push('', `📄 *ITV / Documentación ≤15 días (${docAlerts.length}):*`);
+    docAlerts.slice(0, 6).forEach((d) => {
+      lines.push(
+        `• *${d.ambulanceCode}* — ${d.document.type}: ${
+          d.daysRemaining < 0
+            ? `VENCIDO hace ${Math.abs(d.daysRemaining)}d`
+            : `vence en ${d.daysRemaining}d (${d.document.expiryDate})`
+        }`
+      );
+    });
+  }
+
+  return lines.join('\n');
+};
 
 export interface DocumentOcrResult {
   ok: boolean;
@@ -337,7 +540,7 @@ export const buildFullFleetAiContext = (
 
   const workshopStats = computeWorkshopStats(ctx.workshops, ctx.workOrders).map(
     (s) =>
-      `${s.workshop.name}(${s.workshop.specialty}): ${s.totalOrders} OT, ${s.activeOrdersCount} abiertas, media ${s.avgDowntimeDays}d, ${s.repeatReturnCount} reincidencias <=90d`
+      `${s.workshop.name}(${s.workshop.specialty}, tel:${s.workshop.phone || '-'}, email:${s.workshop.email || '-'}): ${s.totalOrders} OT, ${s.activeOrdersCount} abiertas, media ${s.avgDowntimeDays}d, ${s.repeatReturnCount} reincidencias <=90d`
   );
 
   const lowStock = ctx.spareParts
@@ -348,7 +551,17 @@ export const buildFullFleetAiContext = (
     .slice(0, 30)
     .map((p) => `${p.name}[${p.sku || p.id}]:${p.stockQuantity}uds`);
 
-  return `Eres el Copiloto IA de Ambu-lzflota (flota de ${ctx.ambulances.length} ambulancias, CERO campos económicos). Fecha hoy: ${today}. Responde en español, claro, práctico y breve.
+  const pendingSharedBoard = (ctx.sharedBoard || [])
+    .filter((n) => !n.done && !n.deletedAt)
+    .slice(0, 20)
+    .map((n) => {
+      const amb = n.ambulanceId
+        ? ctx.ambulances.find((a) => a.id === n.ambulanceId)
+        : undefined;
+      return `[${n.id}]${n.urgent ? '(URG)' : ''}${amb ? ` ${amb.code}` : ''}(${n.category}): ${n.text}`;
+    });
+
+  return `Eres el Agente IA Operativo de Ambu-lzflota (flota de ${ctx.ambulances.length} ambulancias, CERO campos económicos). Fecha hoy: ${today}. Correo asignado de la app: ${ctx.defaultEmail || 'no asignado'}. Responde en español, claro, práctico y breve.
 
 DATOS ACTUALES DE LA FLOTA:
 - Unidades (${ctx.ambulances.length}): ${ctx.ambulances
@@ -359,19 +572,27 @@ DATOS ACTUALES DE LA FLOTA:
 - Partes/Checklists pendientes de taller: ${pendingChecklists.join('; ') || 'Ninguno'}
 - Preventivos vencidos/próximos: ${overduePreventives.join('; ') || 'Ninguno'}
 - Garantías vigentes: ${activeWarranties.slice(0, 12).join('; ') || 'Ninguna'}
+- Tablón Común pendiente (${pendingSharedBoard.length}): ${pendingSharedBoard.join('; ') || 'Vacío'}
 - Notas pendientes en Pizarra: ${boardNotes.join('; ') || 'Ninguna'}
 - Neumáticos/Baterías críticos: ${tiresAndBatteries.join('; ') || 'Ninguno'}
-- Ranking de Talleres Externos: ${workshopStats.join('; ') || 'Ninguno'}
+- Talleres Externos y contactos: ${workshopStats.join('; ') || 'Ninguno'}
 - Repuestos bajo mínimos: ${lowStock.join('; ') || 'Ninguno'}
 - Catálogo almacén disponible: ${catalogSample.join('; ') || 'Vacío'}
 
-ACCIONES OPERATIVAS (OPCIONAL):
-Si el usuario te pide ejecutar una acción concreta (apuntar una nota en Pizarra, actualizar kilómetros, mandar una unidad a taller, descontar un repuesto para una orden o cerrar una orden), responde primero brevemente explicando la propuesta y añade AL FINAL exactamente un bloque \`\`\`action con JSON válido de uno de estos formatos:
+ACCIONES OPERATIVAS Y DE COMUNICACIÓN (OPCIONAL):
+Si el usuario te pide ejecutar una acción concreta o enviar un correo/WhatsApp, responde primero brevemente explicando la propuesta y añade AL FINAL exactamente un bloque \`\`\`action con JSON válido de uno de estos formatos:
 1) {"type":"add_pizarra_note","ambulance":"AMB-04","text":"Texto de la nota"}
 2) {"type":"update_mileage","ambulance":"AMB-07","mileage":184500}
 3) {"type":"create_work_order","ambulance":"AMB-04","workshop":"Nombre taller","title":"Motivo breve","priority":"Baja|Media|Alta|Crítica (Urgente)","initialStatus":"Asignada|En taller"}
 4) {"type":"attach_part_to_wo","workOrder":"OT-2026-015","part":"Nombre o SKU","quantity":2}
 5) {"type":"close_work_order","workOrder":"OT-2026-012","workshopReport":"Qué reparó el taller","warranty":"6 meses / 10.000 km","markAvailable":true}
+6) {"type":"add_board_notice","text":"Falta material o aviso","category":"Falta material / Compra|Aviso Flota|Taller / Gestión|General","urgent":false,"ambulance":"AMB-04 (opcional)"}
+7) {"type":"send_unit_to_board","ambulance":"AMB-04"}
+8) {"type":"complete_board_notice","noticeId":"ID o texto clave del aviso"}
+9) {"type":"update_ambulance_status","ambulance":"AMB-07","status":"Disponible|En taller|Fuera de servicio"}
+10) {"type":"restock_vehicle_part","ambulance":"AMB-04","part":"Nombre o SKU","quantity":1}
+11) {"type":"send_whatsapp","recipientName":"Nombre taller o equipo","phone":"teléfono si existe o vacío","message":"Texto completo listo para WhatsApp"}
+12) {"type":"send_email","recipientName":"Nombre destinatario","to":"correo@destino.es","subject":"Asunto claro","body":"Cuerpo completo del correo"}
 Si el usuario solo hace una pregunta de consulta o análisis, NO incluyas bloque \`\`\`action.`;
 };
 
@@ -398,6 +619,17 @@ export const parseAiCopilotResponse = (
     'Media',
     'Alta',
     'Crítica (Urgente)',
+  ];
+  const validBoardCategories: SharedBoardCategory[] = [
+    'Falta material / Compra',
+    'Aviso Flota',
+    'Taller / Gestión',
+    'General',
+  ];
+  const validStatuses: AmbulanceStatus[] = [
+    'Disponible',
+    'En taller',
+    'Fuera de servicio',
   ];
 
   if (parsed.type === 'add_pizarra_note') {
@@ -513,25 +745,417 @@ export const parseAiCopilotResponse = (
     }
   }
 
+  if (parsed.type === 'add_board_notice') {
+    const text = String(parsed.text || '').trim();
+    if (text) {
+      const rawCat = String(parsed.category || 'Falta material / Compra') as SharedBoardCategory;
+      const category = validBoardCategories.includes(rawCat)
+        ? rawCat
+        : 'Falta material / Compra';
+      const urgent = Boolean(parsed.urgent);
+      const amb = parsed.ambulance
+        ? findAmbulanceRef(String(parsed.ambulance), ctx.ambulances)
+        : undefined;
+      return {
+        text: cleanText || 'Propongo publicar este aviso en el **Tablón Común**:',
+        proposedAction: {
+          type: 'add_board_notice',
+          requiresManager: false,
+          text,
+          category,
+          urgent,
+          ambulanceId: amb?.id,
+          ambulanceCode: amb?.code,
+          summary: `Publicar en Tablón Común${urgent ? ' (URGENTE)' : ''}${
+            amb ? ` [${amb.code}]` : ''
+          }: «${text}»`,
+        },
+      };
+    }
+  }
+
+  if (parsed.type === 'send_unit_to_board') {
+    const amb = findAmbulanceRef(String(parsed.ambulance || ''), ctx.ambulances);
+    if (amb) {
+      return {
+        text:
+          cleanText ||
+          `Propongo pasar **${amb.code}** (${amb.plate}) al **Tablón Común** con su resumen de faltas:`,
+        proposedAction: {
+          type: 'send_unit_to_board',
+          requiresManager: false,
+          ambulanceId: amb.id,
+          ambulanceCode: amb.code,
+          summary: `Pasar ${amb.code} (${amb.plate}) al Tablón Común con sus pendientes`,
+        },
+      };
+    }
+  }
+
+  if (parsed.type === 'complete_board_notice') {
+    const needle = String(parsed.noticeId || parsed.text || '').trim().toLowerCase();
+    const pending = (ctx.sharedBoard || []).filter((n) => !n.done && !n.deletedAt);
+    const match = pending.find(
+      (n) =>
+        n.id.toLowerCase() === needle ||
+        (needle.length >= 3 && n.text.toLowerCase().includes(needle))
+    );
+    if (match) {
+      return {
+        text: cleanText || 'Propongo marcar como **Hecho** este aviso del Tablón Común:',
+        proposedAction: {
+          type: 'complete_board_notice',
+          requiresManager: false,
+          noticeId: match.id,
+          noticeText: match.text,
+          summary: `Marcar como Hecho en Tablón: «${match.text.slice(0, 70)}»`,
+        },
+      };
+    }
+  }
+
+  if (parsed.type === 'update_ambulance_status') {
+    const amb = findAmbulanceRef(String(parsed.ambulance || ''), ctx.ambulances);
+    const rawStatus = String(parsed.status || '') as AmbulanceStatus;
+    if (amb && validStatuses.includes(rawStatus)) {
+      return {
+        text: cleanText || `Propongo cambiar el estado de **${amb.code}**:`,
+        proposedAction: {
+          type: 'update_ambulance_status',
+          requiresManager: true,
+          ambulanceId: amb.id,
+          ambulanceCode: amb.code,
+          status: rawStatus,
+          summary: `Cambiar estado de ${amb.code} (${amb.plate}): ${amb.status} → ${rawStatus}`,
+        },
+      };
+    }
+  }
+
+  if (parsed.type === 'restock_vehicle_part') {
+    const amb = findAmbulanceRef(String(parsed.ambulance || ''), ctx.ambulances);
+    const part = findSparePartRef(String(parsed.part || ''), ctx.spareParts);
+    const qty = Math.max(1, Math.round(Number(parsed.quantity) || 1));
+    if (amb && part) {
+      return {
+        text: cleanText || `Propongo reponer dotación a bordo de **${amb.code}**:`,
+        proposedAction: {
+          type: 'restock_vehicle_part',
+          requiresManager: false,
+          ambulanceId: amb.id,
+          ambulanceCode: amb.code,
+          partId: part.id,
+          partName: part.name,
+          quantity: qty,
+          summary: `Reponer ${qty}× ${part.name} en ${amb.code} desde almacén`,
+        },
+      };
+    }
+  }
+
+  if (parsed.type === 'send_whatsapp') {
+    const message = String(parsed.message || '').trim();
+    if (message) {
+      const recipientName = String(parsed.recipientName || 'WhatsApp').trim();
+      const ws = findWorkshopRef(recipientName, ctx.workshops);
+      const phone = String(parsed.phone || ws?.phone || '').trim() || undefined;
+      return {
+        text: cleanText || `He redactado este mensaje de **WhatsApp** para **${recipientName}**:`,
+        proposedAction: {
+          type: 'send_whatsapp',
+          requiresManager: false,
+          recipientName,
+          phone,
+          message,
+          summary: `Enviar WhatsApp a ${recipientName}${phone ? ` (${phone})` : ''}`,
+        },
+      };
+    }
+  }
+
+  if (parsed.type === 'send_email') {
+    const subject = String(parsed.subject || 'Ambu-lzflota').trim();
+    const body = String(parsed.body || '').trim();
+    const recipientName = String(parsed.recipientName || 'Destinatario').trim();
+    const ws = findWorkshopRef(recipientName, ctx.workshops);
+    const to = String(parsed.to || ws?.email || ctx.defaultEmail || '').trim();
+    if (body) {
+      return {
+        text: cleanText || `He redactado este **correo electrónico** para **${recipientName}**:`,
+        proposedAction: {
+          type: 'send_email',
+          requiresManager: false,
+          recipientName,
+          to,
+          subject,
+          body,
+          summary: `Enviar correo a ${to || recipientName} · Asunto: «${subject}»`,
+        },
+      };
+    }
+  }
+
   return { text: cleanText || rawText.trim() };
 };
 
 /**
- * Fallback local offline para detectar comandos básicos cuando no hay API Key o cobertura.
+ * Fallback local offline para detectar comandos operativos y de comunicación sin API Key o sin cobertura.
  */
 export const parseLocalActionIntent = (
   question: string,
   ctx: FleetContextData
 ): AiProposedAction | undefined => {
   const q = question.trim();
+  const qLow = q.toLowerCase();
   const matchedAmb = ctx.ambulances.find(
     (a) =>
-      q.toLowerCase().includes(a.code.toLowerCase()) ||
-      q.toLowerCase().includes(a.plate.toLowerCase())
+      qLow.includes(a.code.toLowerCase()) ||
+      qLow.includes(a.plate.toLowerCase()) ||
+      qLow.includes(a.plate.replace(/[^a-z0-9]/gi, '').toLowerCase())
   );
+  const matchedWs = ctx.workshops.find((w) =>
+    qLow.includes(w.name.toLowerCase())
+  );
+
+  // 1. Enviar por Correo (relevo, lista de compra, taller o dirección concreta)
+  if (/(?:env[ií]a|manda|redacta|prepara|escribe)[\s\S]*?(?:correo|email|e-mail|mail)/i.test(q) || /(?:correo|email|mail)\s+(?:a|de|del|con)/i.test(q)) {
+    const emailMatch = q.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+    const isHandover = /relevo|turno|resumen/i.test(q);
+    const isShopping = /compra|pedido|stock|repuestos/i.test(q);
+
+    if (isHandover) {
+      const body = buildLocalShiftHandoverText(ctx);
+      const to = emailMatch?.[0] || ctx.defaultEmail || '';
+      return {
+        type: 'send_email',
+        requiresManager: false,
+        recipientName: to || 'Equipo de Flota',
+        to,
+        subject: `Parte de Relevo Ambu-lzflota (${getLocalDateString()})`,
+        body,
+        summary: `Enviar Parte de Relevo por correo${to ? ` a ${to}` : ''}`,
+      };
+    }
+
+    if (isShopping) {
+      const body = buildShoppingListSummary(ctx);
+      const to = emailMatch?.[0] || ctx.defaultEmail || '';
+      return {
+        type: 'send_email',
+        requiresManager: false,
+        recipientName: to || 'Compras / Almacén',
+        to,
+        subject: `Lista de Compra y Reposición Ambu-lzflota (${getLocalDateString()})`,
+        body,
+        summary: `Enviar Lista de Compra por correo${to ? ` a ${to}` : ''}`,
+      };
+    }
+
+    if (matchedWs || emailMatch || matchedAmb) {
+      const openWo = matchedAmb
+        ? ctx.workOrders.find(
+            (w) => w.ambulanceId === matchedAmb.id && w.status !== 'Cerrada'
+          )
+        : undefined;
+      const ws =
+        matchedWs ||
+        (openWo ? ctx.workshops.find((w) => w.id === openWo.workshopId) : undefined);
+      const to = emailMatch?.[0] || ws?.email || ctx.defaultEmail || '';
+      const recipientName = ws?.name || to || 'Destinatario';
+      const customMsgMatch = q.match(/(?:diciendo|con\s+texto|sobre|asunto|que)\s*:?\s*(.+)$/i);
+      const subject = matchedAmb
+        ? `Consulta unidad ${matchedAmb.code} (${matchedAmb.plate}) — Ambu-lzflota`
+        : `Comunicación de Flota — Ambu-lzflota (${getLocalDateString()})`;
+      const body = matchedAmb
+        ? `Hola ${ws ? ws.name : ''},\n\nTe escribimos desde Ambu-lzflota respecto a la unidad ${matchedAmb.code} (${matchedAmb.plate}${
+            openWo ? `, orden ${openWo.code}: ${openWo.title}` : ''
+          }).\n\n${
+            customMsgMatch?.[1]
+              ? customMsgMatch[1].trim()
+              : '¿Nos podrías confirmar estado actual y fecha estimada de entrega?'
+          }\n\nUn saludo,\nGestión de Flota Ambu-lzflota`
+        : customMsgMatch?.[1]?.trim() || buildLocalShiftHandoverText(ctx);
+
+      return {
+        type: 'send_email',
+        requiresManager: false,
+        recipientName,
+        to,
+        subject,
+        body,
+        summary: `Enviar correo a ${to || recipientName} · «${subject}»`,
+      };
+    }
+  }
+
+  // 2. Enviar por WhatsApp (relevo, lista de compra, taller o consulta de coche)
+  if (/whatsapp|wasap|wsp/i.test(q)) {
+    const isHandover = /relevo|turno|resumen/i.test(q);
+    const isShopping = /compra|pedido|stock|repuestos/i.test(q);
+
+    if (isHandover) {
+      const message = buildLocalShiftHandoverText(ctx);
+      return {
+        type: 'send_whatsapp',
+        requiresManager: false,
+        recipientName: 'Equipo de Flota / Encargados',
+        message,
+        summary: 'Enviar Parte de Relevo por WhatsApp',
+      };
+    }
+
+    if (isShopping) {
+      const message = buildShoppingListSummary(ctx);
+      return {
+        type: 'send_whatsapp',
+        requiresManager: false,
+        recipientName: 'Compras / Proveedor',
+        message,
+        summary: 'Enviar Lista de Compra por WhatsApp',
+      };
+    }
+
+    const openWo = matchedAmb
+      ? ctx.workOrders.find(
+          (w) => w.ambulanceId === matchedAmb.id && w.status !== 'Cerrada'
+        )
+      : undefined;
+    const ws =
+      matchedWs ||
+      (openWo ? ctx.workshops.find((w) => w.id === openWo.workshopId) : undefined);
+    const phone = ws?.phone || undefined;
+    const recipientName = ws?.name || (matchedAmb ? `Seguimiento ${matchedAmb.code}` : 'WhatsApp');
+    const message = matchedAmb
+      ? `Hola${ws ? ` ${ws.name}` : ''}, desde Ambu-lzflota consultamos por la ambulancia *${matchedAmb.code}* (matrícula *${matchedAmb.plate}*)${
+          openWo ? ` — Orden ${openWo.code}: ${openWo.title}` : ''
+        }. ¿Cómo va y cuándo estimáis que podría estar lista? ¡Gracias!`
+      : buildLocalShiftHandoverText(ctx);
+
+    return {
+      type: 'send_whatsapp',
+      requiresManager: false,
+      recipientName,
+      phone,
+      message,
+      summary: `Enviar WhatsApp a ${recipientName}${phone ? ` (${phone})` : ''}`,
+    };
+  }
+
+  // 3. Pasar coche al Tablón Común ("pasa AMB-04 al tablón", "manda la 4821 al tablón")
+  if (matchedAmb && /(?:pasa|manda|env[ií]a|lleva|sube)[\s\S]*?tabl[oó]n/i.test(q)) {
+    return {
+      type: 'send_unit_to_board',
+      requiresManager: false,
+      ambulanceId: matchedAmb.id,
+      ambulanceCode: matchedAmb.code,
+      summary: `Pasar ${matchedAmb.code} (${matchedAmb.plate}) al Tablón Común con sus pendientes`,
+    };
+  }
+
+  // 4. Marcar como Hecho / Cerrar aviso en Tablón Común
+  if (/(?:marca|cierra|completa|hecho|quita)[\s\S]*?tabl[oó]n/i.test(q)) {
+    const pending = (ctx.sharedBoard || []).filter((n) => !n.done && !n.deletedAt);
+    const match = matchedAmb
+      ? pending.find((n) => n.ambulanceId === matchedAmb.id || n.text.toLowerCase().includes(matchedAmb.code.toLowerCase()))
+      : pending.find((n) => {
+          const words = qLow
+            .replace(/marca|cierra|completa|hecho|quita|como|en|el|la|de|del|tabl[oó]n|aviso/gi, '')
+            .trim()
+            .split(/\s+/)
+            .filter((w) => w.length >= 4);
+          return words.some((w) => n.text.toLowerCase().includes(w));
+        });
+    if (match) {
+      return {
+        type: 'complete_board_notice',
+        requiresManager: false,
+        noticeId: match.id,
+        noticeText: match.text,
+        summary: `Marcar como Hecho en Tablón: «${match.text.slice(0, 70)}»`,
+      };
+    }
+  }
+
+  // 5. Apuntar aviso nuevo en Tablón Común ("apunta en el tablón urgente: faltan electrodos")
+  if (/(?:apunta|anota|pon|a[ñn]ade|publica)[\s\S]*?tabl[oó]n/i.test(q)) {
+    const afterColon = q.match(/tabl[oó]n(?:\s+com[uú]n)?(?:\s+urgente)?(?:\s+(?:de|para)\s+[a-z0-9-]+)?(?:\s*(?:que|:|-)\s*)(.+)$/i);
+    const fallbackText = q
+      .replace(/^(?:apunta|anota|pon|a[ñn]ade|publica)\s+(?:en\s+)?(?:el\s+)?tabl[oó]n(?:\s+com[uú]n)?/i, '')
+      .replace(/\burgente\b/i, '')
+      .replace(/^[:\-\s]+/, '')
+      .trim();
+    const noticeText = (afterColon?.[1] || fallbackText).trim();
+    if (noticeText.length >= 3) {
+      const urgent = /urgente|cr[ií]tic|ya|hoy/i.test(q);
+      const category: SharedBoardCategory = /falta|comprar|pedir|material|dotaci[oó]n|repuesto|guante|electrodo|ox[ií]geno/i.test(q)
+        ? 'Falta material / Compra'
+        : /taller|cita|itv|reparaci[oó]n/i.test(q)
+        ? 'Taller / Gestión'
+        : matchedAmb
+        ? 'Aviso Flota'
+        : 'General';
+      return {
+        type: 'add_board_notice',
+        requiresManager: false,
+        text: noticeText,
+        category,
+        urgent,
+        ambulanceId: matchedAmb?.id,
+        ambulanceCode: matchedAmb?.code,
+        summary: `Publicar en Tablón Común${urgent ? ' (URGENTE)' : ''}${
+          matchedAmb ? ` [${matchedAmb.code}]` : ''
+        }: «${noticeText}»`,
+      };
+    }
+  }
+
   if (!matchedAmb) return undefined;
 
-  // Ej: "apunta en pizarra de AMB-04 que pierde agua"
+  // 6. Cambiar estado de ambulancia ("pon AMB-07 disponible", "marca AMB-04 en taller")
+  if (/(?:pon|marca|deja|cambia|pasa)/i.test(q)) {
+    const statusMatch: AmbulanceStatus | null = /disponible|operativa/i.test(q)
+      ? 'Disponible'
+      : /en\s+taller/i.test(q)
+      ? 'En taller'
+      : /fuera\s+de\s+servicio|inmovilizada|baja/i.test(q)
+      ? 'Fuera de servicio'
+      : null;
+    if (statusMatch && statusMatch !== matchedAmb.status) {
+      return {
+        type: 'update_ambulance_status',
+        requiresManager: true,
+        ambulanceId: matchedAmb.id,
+        ambulanceCode: matchedAmb.code,
+        status: statusMatch,
+        summary: `Cambiar estado de ${matchedAmb.code} (${matchedAmb.plate}): ${matchedAmb.status} → ${statusMatch}`,
+      };
+    }
+  }
+
+  // 7. Reponer dotación a bordo desde almacén ("repón 2 electrodos en AMB-04")
+  if (/(?:rep[oó]n|reponer|sube|carga|entrega)/i.test(q)) {
+    const matchedPart = ctx.spareParts.find(
+      (p) =>
+        qLow.includes(p.name.toLowerCase()) ||
+        (p.sku && qLow.includes(p.sku.toLowerCase()))
+    );
+    if (matchedPart) {
+      const qtyMatch = q.match(/\b(\d{1,2})\b/);
+      const qty = qtyMatch ? Math.max(1, parseInt(qtyMatch[1], 10)) : 1;
+      return {
+        type: 'restock_vehicle_part',
+        requiresManager: false,
+        ambulanceId: matchedAmb.id,
+        ambulanceCode: matchedAmb.code,
+        partId: matchedPart.id,
+        partName: matchedPart.name,
+        quantity: qty,
+        summary: `Reponer ${qty}× ${matchedPart.name} en ${matchedAmb.code} desde almacén`,
+      };
+    }
+  }
+
+  // 8. Ej: "apunta en pizarra de AMB-04 que pierde agua"
   const noteMatch = q.match(
     /(?:apunta|anota|a[ñn]ade\s+nota|pon\s+en\s+pizarra)[\s\S]*?(?:que\s+|:\s*)(.+)$/i
   );
@@ -547,7 +1171,7 @@ export const parseLocalActionIntent = (
     };
   }
 
-  // Ej: "actualiza AMB-07 a 184.500 km"
+  // 9. Ej: "actualiza AMB-07 a 184.500 km"
   if (/(?:km|kil[oó]metros?)/i.test(q) && /(?:pon|actualiza|sube|marca)/i.test(q)) {
     const kmMatch = q.match(/(\d{2,3}(?:[.,]\d{3})+|\d{4,7})\s*km/i);
     if (kmMatch) {

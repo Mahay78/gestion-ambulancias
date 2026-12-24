@@ -3,6 +3,7 @@ import {
   ExternalWorkshop,
   FleetChecklist,
   PreventiveSchedule,
+  SharedBoardNotice,
   SparePart,
   WorkOrder,
   WorkOrderPriority,
@@ -14,6 +15,7 @@ import { STORAGE_KEY } from './storage';
 import {
   AiProposedAction,
   buildFullFleetAiContext,
+  buildShoppingListSummary,
   parseAiCopilotResponse,
   parseLocalActionIntent,
 } from './aiCopilot';
@@ -28,6 +30,8 @@ export interface FleetContextData {
   checklists: FleetChecklist[];
   preventiveSchedules: PreventiveSchedule[];
   spareParts: SparePart[];
+  sharedBoard?: SharedBoardNotice[];
+  defaultEmail?: string;
 }
 
 export interface TriageSuggestion {
@@ -157,6 +161,26 @@ export const answerFleetQuestionLocally = (
       `• **Dotación a bordo faltante:** ${missingOnboard.length > 0 ? missingOnboard.map((m) => m.partName).join(', ') : 'Completa (OK)'}`,
       `• **Daños carrocería activos:** ${activeDamages.length}`,
     ].join('\n');
+  }
+
+  // 1b. Tablón Común
+  if (/tabl[oó]n|avisos?\s+pendientes?|notas?\s+com[uú]n/i.test(q)) {
+    const pending = (ctx.sharedBoard || []).filter((n) => !n.done && !n.deletedAt);
+    if (pending.length === 0) {
+      return '✅ El **Tablón Común** está al día (0 avisos pendientes).';
+    }
+    const lines = pending.slice(0, 12).map((n) => {
+      const amb = n.ambulanceId
+        ? ctx.ambulances.find((a) => a.id === n.ambulanceId)
+        : undefined;
+      return `• ${n.urgent ? '🚨 ' : ''}${amb ? `**[${amb.code}]** ` : ''}${n.text} *(${n.category})*`;
+    });
+    return `📢 **Tablón Común (${pending.length} pendiente${pending.length === 1 ? '' : 's'}):**\n${lines.join('\n')}`;
+  }
+
+  // 1c. Lista de compra unificada (Tablón + Almacén bajo mínimos)
+  if (/lista\s+de\s+compra|qu[eé]\s+(?:hay\s+que\s+)?comprar|pedido\s+de\s+material/i.test(q)) {
+    return buildShoppingListSummary(ctx);
   }
 
   // 2. Vencimientos documentales (ITV, Seguro, Técnico-Sanitario)

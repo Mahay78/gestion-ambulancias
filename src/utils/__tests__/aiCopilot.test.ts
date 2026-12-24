@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   buildFullFleetAiContext,
+  buildMailtoShareUrl,
+  buildWhatsAppShareUrl,
   draftWorkshopMessageWithAi,
   generateShiftSummaryForWhatsApp,
   parseAiCopilotResponse,
@@ -199,5 +201,111 @@ describe('aiCopilot', () => {
     expect(msg.provider).toBe('local-free');
     expect(msg.text).toContain('4 días');
     expect(msg.text).toContain('OT-2026-015');
+  });
+
+  it('detects Tablón Común actions offline (pass unit, add notice, complete notice)', () => {
+    const ctxWithBoard: FleetContextData = {
+      ...sampleCtx,
+      sharedBoard: [
+        {
+          id: 'bn-1',
+          text: 'Faltan electrodos adulto en almacén',
+          category: 'Falta material / Compra',
+          urgent: true,
+          pinned: false,
+          done: false,
+          createdAt: '2026-12-08',
+          createdBy: 'Fran',
+        },
+      ],
+    };
+
+    const sendUnit = parseLocalActionIntent('Pasa AMB-04 al tablón', ctxWithBoard);
+    expect(sendUnit?.type).toBe('send_unit_to_board');
+
+    const addNotice = parseLocalActionIntent(
+      'Apunta en el tablón urgente: comprar guantes nitrilo M',
+      ctxWithBoard
+    );
+    expect(addNotice?.type).toBe('add_board_notice');
+    if (addNotice?.type === 'add_board_notice') {
+      expect(addNotice.urgent).toBe(true);
+      expect(addNotice.category).toBe('Falta material / Compra');
+    }
+
+    const doneNotice = parseLocalActionIntent(
+      'Marca hecho en el tablón lo de electrodos',
+      ctxWithBoard
+    );
+    expect(doneNotice?.type).toBe('complete_board_notice');
+    if (doneNotice?.type === 'complete_board_notice') {
+      expect(doneNotice.noticeId).toBe('bn-1');
+    }
+  });
+
+  it('detects WhatsApp, Email, and status change intents offline and builds valid share URLs', () => {
+    const ctxWithEmail: FleetContextData = {
+      ...sampleCtx,
+      defaultEmail: 'flota@ambulancias.es',
+    };
+
+    const waWorkshop = parseLocalActionIntent(
+      'Manda un WhatsApp a Talleres Gómez por AMB-04',
+      ctxWithEmail
+    );
+    expect(waWorkshop?.type).toBe('send_whatsapp');
+    if (waWorkshop?.type === 'send_whatsapp') {
+      expect(waWorkshop.phone).toBe('600123456');
+      expect(waWorkshop.message).toContain('AMB-04');
+      expect(buildWhatsAppShareUrl(waWorkshop.message, waWorkshop.phone)).toContain(
+        'https://wa.me/34600123456?text='
+      );
+    }
+
+    const emailHandover = parseLocalActionIntent(
+      'Envía el parte de relevo por correo',
+      ctxWithEmail
+    );
+    expect(emailHandover?.type).toBe('send_email');
+    if (emailHandover?.type === 'send_email') {
+      expect(emailHandover.to).toBe('flota@ambulancias.es');
+      expect(buildMailtoShareUrl(emailHandover.to, emailHandover.subject, emailHandover.body)).toContain(
+        'mailto:flota%40ambulancias.es?'
+      );
+    }
+
+    const statusChange = parseLocalActionIntent(
+      'Pon AMB-04 en taller',
+      ctxWithEmail
+    );
+    expect(statusChange?.type).toBe('update_ambulance_status');
+    if (statusChange?.type === 'update_ambulance_status') {
+      expect(statusChange.status).toBe('En taller');
+      expect(statusChange.requiresManager).toBe(true);
+    }
+  });
+
+  it('parses Gemini JSON proposals for Tablón, Email, and WhatsApp actions', () => {
+    const rawEmail = `Listo para enviar el correo al taller.
+\`\`\`action
+{"type":"send_email","recipientName":"Talleres Gómez","subject":"Consulta AMB-04","body":"¿Cuándo estará lista la AMB-04?"}
+\`\`\``;
+    const parsedEmail = parseAiCopilotResponse(rawEmail, sampleCtx);
+    expect(parsedEmail.proposedAction?.type).toBe('send_email');
+    if (parsedEmail.proposedAction?.type === 'send_email') {
+      expect(parsedEmail.proposedAction.to).toBe('juan@gomez.es');
+      expect(parsedEmail.proposedAction.subject).toBe('Consulta AMB-04');
+    }
+
+    const rawBoard = `Lo añado al tablón.
+\`\`\`action
+{"type":"add_board_notice","text":"Revisar camilla","category":"Aviso Flota","urgent":true,"ambulance":"AMB-04"}
+\`\`\``;
+    const parsedBoard = parseAiCopilotResponse(rawBoard, sampleCtx);
+    expect(parsedBoard.proposedAction?.type).toBe('add_board_notice');
+    if (parsedBoard.proposedAction?.type === 'add_board_notice') {
+      expect(parsedBoard.proposedAction.ambulanceId).toBe('amb-4');
+      expect(parsedBoard.proposedAction.urgent).toBe(true);
+    }
   });
 });
