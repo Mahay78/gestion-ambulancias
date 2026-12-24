@@ -235,6 +235,8 @@ import {
   PanelRight,
   RefreshCw,
   Palette,
+  AppWindow,
+  PictureInPicture2,
 } from 'lucide-react';
 const AiAssistantModal = lazy(() =>
   import('./components/AiAssistantModal').then((m) => ({
@@ -296,6 +298,12 @@ import {
 } from './components/modals/IncomingUnitAlertBanner';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { DockedBoardPanel } from './components/layout/DockedBoardPanel';
+import {
+  DesktopWorkspace,
+  DesktopWindowDefinition,
+} from './components/layout/DesktopWorkspace';
+import { FloatingBoardPip } from './components/layout/FloatingBoardPip';
+import { DesktopWindowId } from './utils/desktopWindows';
 
 type ActiveTab =
   | 'dashboard'
@@ -397,6 +405,14 @@ export function App() {
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
   const [showThemeMenu, setShowThemeMenu] = useState<boolean>(false);
+  const [boardPipOpen, setBoardPipOpen] = useState<boolean>(false);
+  const [windowFocusRequest, setWindowFocusRequest] = useState<{
+    id: DesktopWindowId;
+    seq: number;
+  } | null>(null);
+  const [isDesktopOrTablet, setIsDesktopOrTablet] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const {
     isOnline,
     visualTheme,
@@ -407,6 +423,8 @@ export function App() {
     setSidebarCollapsed,
     dockedBoardOpen,
     setDockedBoardOpen,
+    desktopWindowsMode,
+    setDesktopWindowsMode,
     isInstalledPwa,
     canInstallPwa,
     installPwa,
@@ -420,6 +438,44 @@ export function App() {
     checkAndApplyAppUpdate,
   } = useDevicePreferences();
   const activeThemeOption = getVisualThemeOption(visualTheme);
+  const isWindowsModeActive = desktopWindowsMode && isDesktopOrTablet;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = () => setIsDesktopOrTablet(mq.matches);
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const mapTabToWindowId = (tab: ActiveTab): DesktopWindowId => {
+    if (tab === 'preventive' || tab === 'fleet') return 'fleet';
+    if (tab === 'workshops' || tab === 'workorders') return 'workorders';
+    if (
+      tab === 'pizarra' ||
+      tab === 'board' ||
+      tab === 'parts' ||
+      tab === 'dashboard' ||
+      tab === 'checklist'
+    ) {
+      return tab;
+    }
+    return 'pizarra';
+  };
+
+  const navigateOrFocusTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    if (isWindowsModeActive) {
+      const winId = mapTabToWindowId(tab);
+      setWindowFocusRequest((prev) => ({
+        id: winId,
+        seq: (prev?.seq || 0) + 1,
+      }));
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
   const [incomingUnitAlert, setIncomingUnitAlert] =
     useState<IncomingUnitAlertData | null>(null);
   const seenUnitReportIdsRef = useRef<Set<string>>(new Set());
@@ -4620,8 +4676,7 @@ export function App() {
       const idx = Number(e.key) - 1;
       if (Number.isInteger(idx) && idx >= 0 && idx < navItems.length) {
         const nextTab = navItems[idx].id;
-        setActiveTab(nextTab);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        navigateOrFocusTab(nextTab);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -4630,6 +4685,7 @@ export function App() {
     isAuthenticated,
     isUnitReportMode,
     navItems,
+    isWindowsModeActive,
     showGlobalSearch,
     showToolsMenu,
     showThemeMenu,
@@ -4863,11 +4919,380 @@ export function App() {
     );
   }
 
+  const renderDashboardView = () => (
+    <DashboardView
+      ambulances={activeAmbulances}
+      preventiveSchedules={activePreventiveSchedules}
+      checklists={activeChecklists}
+      workOrders={activeWorkOrders}
+      spareParts={activeSpareParts}
+      onNavigate={navigateOrFocusTab}
+      onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
+      onCloseChecklistReport={handleCloseChecklistReport}
+      onOpenBreakdownReport={() => setShowBreakdownReportModal(true)}
+    />
+  );
+
+  const renderPizarraCore = (compact: boolean) => (
+    <PizarraView
+      ambulances={activeAmbulances}
+      workOrders={activeWorkOrders}
+      checklists={activeChecklists}
+      preventiveSchedules={activePreventiveSchedules}
+      workshops={activeWorkshops}
+      spareParts={activeSpareParts}
+      initialSelectedAmbulanceId={qrSelectedAmbId}
+      compactColumns={compact}
+      onNavigateToUnitTab={(tab, ambId) => {
+        setQrSelectedAmbId(ambId);
+        if (tab === 'preventive') {
+          setFleetSubTab(currentRole === 'Encargado' ? 'preventive' : 'vehicles');
+          navigateOrFocusTab('fleet');
+        } else if (currentRole === 'Operador' && tab === 'workorders') {
+          setFleetSubTab('vehicles');
+          navigateOrFocusTab('fleet');
+        } else {
+          if (tab === 'workorders') setOrdersSubTab('orders');
+          if (tab === 'fleet') setFleetSubTab('vehicles');
+          navigateOrFocusTab(tab);
+        }
+      }}
+      onNavigateToWorkOrder={(woId, ambId) => {
+        setQrSelectedAmbId(ambId);
+        setFocusedWorkOrderId(woId);
+        if (currentRole === 'Operador') {
+          setFleetSubTab('vehicles');
+          navigateOrFocusTab('fleet');
+        } else {
+          setOrdersSubTab('orders');
+          navigateOrFocusTab('workorders');
+        }
+      }}
+      onUpdateBoardTasks={handleUpdateBoardTasks}
+      onRestockFromPizarra={handleRestockVehiclePart}
+      onSendSelectedBreakdownsToWorkOrder={
+        handleSendSelectedBreakdownsToWorkOrder
+      }
+      onResolveItemsInPlace={handleResolvePizarraItemsInPlace}
+      onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
+      onAddPartToWorkOrder={handleAddPartToWorkOrder}
+      onCloseChecklistReport={handleCloseChecklistReport}
+      onCloseWorkOrder={(woId) =>
+        handleUpdateWorkOrderStatus(woId, 'Cerrada')
+      }
+      onCloseWorkOrderWithDetails={handleCloseWorkOrderFromPizarra}
+      currentRole={currentRole}
+      onSubmitQuickInspection={(checklistData) => {
+        handleSubmitChecklist(checklistData, false, {});
+        const ambTarget = activeAmbulances.find(
+          (a) => a.id === checklistData.ambulanceId
+        );
+        const faultCount = checklistData.items.filter(
+          (i) => i.status !== 'OK'
+        ).length;
+        logAudit(
+          'Revisión rápida Pizarra',
+          ambTarget
+            ? `${ambTarget.code} (${ambTarget.plate})`
+            : checklistData.ambulanceId,
+          faultCount === 0
+            ? 'Todo OK'
+            : `${faultCount} incidencia(s) enviadas a Pizarra`
+        );
+      }}
+      sharedBoardNotices={sharedBoard}
+      onSendUnitToSharedBoard={handleSendUnitToSharedBoard}
+      onOpenSharedBoardForUnit={(ambCode) => {
+        setBoardSearchFilter(ambCode);
+        navigateOrFocusTab('board');
+      }}
+      closedReports={closedReports}
+    />
+  );
+
+  const renderBoardView = () => (
+    <SharedBoardView
+      notices={sharedBoard}
+      ambulances={activeAmbulances}
+      activeActorLabel={activeActorLabel}
+      isOnline={isOnline}
+      firebaseUserEmail={firebaseUserEmail}
+      realtimeLive={realtimeLive}
+      syncStatus={boardSyncStatus}
+      syncError={boardSyncError}
+      initialSearchQuery={boardSearchFilter}
+      onOpenCloudSync={() => setShowBackupModal(true)}
+      onAddNotice={handleAddSharedBoardNotice}
+      onToggleDone={handleToggleSharedBoardDone}
+      onTogglePin={handleToggleSharedBoardPin}
+      onDeleteNotice={handleDeleteSharedBoardNotice}
+      onSendToPizarra={handleSendSharedBoardNoticeToPizarra}
+      onOpenAmbulance={(ambId) => {
+        setQrSelectedAmbId(ambId);
+        navigateOrFocusTab('pizarra');
+      }}
+    />
+  );
+
+  const renderFleetSection = () => (
+    <div className="space-y-4">
+      {currentRole === 'Encargado' && (
+        <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('fleet');
+              setFleetSubTab('vehicles');
+            }}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+              fleetSubTab === 'vehicles' && activeTab !== 'preventive'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Truck className="w-4 h-4" />
+            Vehículos y Documentación ({activeAmbulances.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('fleet');
+              setFleetSubTab('preventive');
+            }}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+              fleetSubTab === 'preventive' || activeTab === 'preventive'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <CalendarClock className="w-4 h-4" />
+            Mantenimiento Preventivo
+          </button>
+        </div>
+      )}
+
+      {fleetSubTab === 'preventive' || activeTab === 'preventive' ? (
+        <PreventiveView
+          ambulances={activeAmbulances}
+          schedules={activePreventiveSchedules}
+          onAddSchedule={handleAddSchedule}
+          onAddSchedulesBulk={handleAddSchedulesBulk}
+          onUpdateSchedule={handleUpdateSchedule}
+          onDeleteSchedule={handleDeleteSchedule}
+          onCompletePreventive={handleCompletePreventive}
+          onGenerateWorkOrderFromPreventive={(sched) => {
+            handleGenerateWorkOrderFromPreventive(sched);
+            setOrdersSubTab('orders');
+          }}
+        />
+      ) : (
+        <FleetView
+          ambulances={activeAmbulances}
+          spareParts={activeSpareParts}
+          workOrders={activeWorkOrders}
+          checklists={activeChecklists}
+          preventiveSchedules={activePreventiveSchedules}
+          stockMovements={stockMovements}
+          workshops={activeWorkshops}
+          initialSelectedAmbulanceId={qrSelectedAmbId}
+          onAddAmbulance={handleAddAmbulance}
+          onUpdateAmbulance={handleUpdateAmbulance}
+          onDeleteAmbulance={handleDeleteAmbulance}
+          onUpdateStatus={handleUpdateAmbulanceStatus}
+          onUpdateMileage={handleUpdateMileage}
+          onUpdateLegalDates={handleUpdateLegalDates}
+          onUpdateVehicleDocument={handleUpdateVehicleDocument}
+          onLoadVehicleDocFile={handleLoadVehicleDocFile}
+          onOpenUnitDriveFolder={handleOpenUnitDriveFolder}
+          onUpdateBodyAndVisualState={handleUpdateBodyAndVisualState}
+          onRestockVehiclePart={handleRestockVehiclePart}
+          onUpdateVehiclePartQty={handleUpdateVehiclePartQty}
+          onAddPartToVehicleOnboard={handleAddPartToVehicleOnboard}
+          onRemovePartFromVehicleOnboard={handleRemovePartFromVehicleOnboard}
+        />
+      )}
+    </div>
+  );
+
+  const renderChecklistView = () => (
+    <ChecklistView
+      ambulances={activeAmbulances}
+      checklists={activeChecklists}
+      workOrders={activeWorkOrders}
+      workshops={activeWorkshops}
+      closedReports={closedReports}
+      onSubmitChecklist={handleSubmitChecklist}
+      onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
+      onCloseChecklistReport={handleCloseChecklistReport}
+    />
+  );
+
+  const renderWorkOrdersSection = () => (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('workorders');
+            setOrdersSubTab('orders');
+          }}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+            ordersSubTab === 'orders' && activeTab !== 'workshops'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Wrench className="w-4 h-4" />
+          Órdenes Externas (
+          {activeWorkOrders.filter((w) => w.status !== 'Cerrada').length} abiertas)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('workorders');
+            setOrdersSubTab('workshops');
+          }}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
+            ordersSubTab === 'workshops' || activeTab === 'workshops'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Building2 className="w-4 h-4" />
+          Talleres Externos ({activeWorkshops.length})
+        </button>
+      </div>
+
+      {ordersSubTab === 'workshops' || activeTab === 'workshops' ? (
+        <WorkshopsView
+          workshops={activeWorkshops}
+          workOrders={activeWorkOrders}
+          ambulances={activeAmbulances}
+          currentRole={currentRole}
+          onAddWorkshop={handleAddWorkshop}
+          onUpdateWorkshop={handleUpdateWorkshop}
+          onDeleteWorkshop={handleDeleteWorkshop}
+        />
+      ) : (
+        <WorkOrdersView
+          ambulances={activeAmbulances}
+          workshops={activeWorkshops}
+          workOrders={activeWorkOrders}
+          spareParts={activeSpareParts}
+          currentRole={currentRole}
+          defaultReporterName={activeActorLabel}
+          initialSelectedWoId={focusedWorkOrderId}
+          onCreateWorkOrder={handleCreateWorkOrder}
+          onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
+          onAddPartToWorkOrder={handleAddPartToWorkOrder}
+          onRemovePartFromWorkOrder={handleRemovePartFromWorkOrder}
+          onUpdateWorkOrderDetails={handleUpdateWorkOrderDetails}
+          onUpdateWorkOrderSignatureAndPhotos={
+            handleUpdateWorkOrderSignatureAndPhotos
+          }
+          onReopenWorkOrder={handleReopenWorkOrder}
+          onDeleteWorkOrder={handleDeleteWorkOrder}
+        />
+      )}
+    </div>
+  );
+
+  const renderPartsView = () => (
+    <PartsInventoryView
+      spareParts={activeSpareParts}
+      ambulances={activeAmbulances}
+      workshops={activeWorkshops}
+      workOrders={activeWorkOrders}
+      stockMovements={stockMovements}
+      currentRole={currentRole}
+      onAddSparePart={handleAddSparePart}
+      onUpdateSparePart={handleUpdateSparePart}
+      onDeleteSparePart={handleDeleteSparePart}
+      onSetPhysicalStockCount={handleSetPhysicalStockCount}
+      onUpdatePartStock={handleUpdatePartStock}
+      onRecordCustomMovement={handleRecordCustomMovement}
+      onRestockVehiclePart={handleRestockVehiclePart}
+      onReceiveSupplierOrder={handleReceiveSupplierOrder}
+    />
+  );
+
+  const desktopWindowsCatalog: DesktopWindowDefinition[] = [
+    {
+      id: 'pizarra',
+      title: 'Pizarra de Flota',
+      shortTitle: 'Pizarra',
+      icon: <LayoutGrid className="w-3.5 h-3.5" />,
+      badge: criticalUnitsCount,
+      badgeTone: 'rose',
+      render: () => renderPizarraCore(true),
+    },
+    {
+      id: 'board',
+      title: 'Tablón Común',
+      shortTitle: 'Tablón',
+      icon: <Megaphone className="w-3.5 h-3.5" />,
+      badge: sharedBoardPendingCount,
+      badgeTone: sharedBoardHasUrgent ? 'rose' : 'indigo',
+      render: () => renderBoardView(),
+    },
+    ...(currentRole === 'Encargado'
+      ? [
+          {
+            id: 'workorders' as const,
+            title: 'Órdenes y Talleres',
+            shortTitle: 'Órdenes',
+            icon: <Wrench className="w-3.5 h-3.5" />,
+            badge: openOrdersCount,
+            badgeTone: 'amber' as const,
+            render: () => renderWorkOrdersSection(),
+          },
+        ]
+      : []),
+    {
+      id: 'fleet',
+      title:
+        currentRole === 'Encargado'
+          ? 'Flota y Preventivo'
+          : 'Flota de Ambulancias',
+      shortTitle: 'Flota',
+      icon: <Truck className="w-3.5 h-3.5" />,
+      render: () => renderFleetSection(),
+    },
+    {
+      id: 'parts',
+      title: 'Almacén y Stock',
+      shortTitle: 'Almacén',
+      icon: <Package className="w-3.5 h-3.5" />,
+      render: () => renderPartsView(),
+    },
+    ...(currentRole === 'Encargado'
+      ? [
+          {
+            id: 'dashboard' as const,
+            title: 'Panel General',
+            shortTitle: 'Panel',
+            icon: <LayoutDashboard className="w-3.5 h-3.5" />,
+            render: () => renderDashboardView(),
+          },
+        ]
+      : [
+          {
+            id: 'checklist' as const,
+            title: 'Partes y Revisiones',
+            shortTitle: 'Partes',
+            icon: <FileText className="w-3.5 h-3.5" />,
+            render: () => renderChecklistView(),
+          },
+        ]),
+  ];
+
   return (
     <div
       className={`min-h-screen bg-slate-50 flex flex-col pt-[52px] md:pl-16 ${
         sidebarCollapsed ? 'lg:pl-16' : 'lg:pl-56'
-      } pb-20 md:pb-4 lg:pb-8 transition-[padding] duration-200`}
+      } ${
+        isWindowsModeActive ? 'pb-0 lg:pb-8' : 'pb-20 md:pb-4 lg:pb-8'
+      } transition-[padding] duration-200`}
     >
       {/* Rail Compacto en Tablet (md) + Sidebar Plegable estilo PC (lg+) */}
       <aside
@@ -4885,8 +5310,7 @@ export function App() {
                 type="button"
                 title={`${item.label}${idx < 6 ? ` (Tecla ${idx + 1})` : ''}`}
                 onClick={() => {
-                  setActiveTab(item.id);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  navigateOrFocusTab(item.id);
                 }}
                 className={`relative w-full ${
                   sidebarCollapsed
@@ -5117,9 +5541,8 @@ export function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setActiveTab(item.id);
+                      navigateOrFocusTab(item.id);
                       setMobileSidebarOpen(false);
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     className={`w-full px-3 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition ${
                       isActive
@@ -5340,25 +5763,94 @@ export function App() {
               </button>
             )}
 
-            {/* Toggle Tablón lateral acoplado en PC (lg+) / deslizable en Tablet (md) cuando estás en Pizarra */}
-            {activeTab === 'pizarra' ? (
-              <>
+            {/* Toggle Modo Escritorio Multi-Ventana (PC y Tablet) */}
+            <button
+              type="button"
+              onClick={() => setDesktopWindowsMode((v) => !v)}
+              title={
+                isWindowsModeActive
+                  ? 'Salir del Modo Ventanas flotantes (volver a vista clásica)'
+                  : 'Activar Modo Escritorio con ventanas flotantes y mosaico (PC / Tablet)'
+              }
+              className={`hidden md:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
+                isWindowsModeActive
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+              }`}
+            >
+              <AppWindow className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Ventanas</span>
+            </button>
+
+            {/* Toggle Tablón lateral acoplado en PC (lg+) / deslizable en Tablet (md) en vista clásica */}
+            {!isWindowsModeActive &&
+              (activeTab === 'pizarra' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setDockedBoardOpen((v) => !v)}
+                    title={
+                      dockedBoardOpen
+                        ? 'Ocultar panel lateral del Tablón Común'
+                        : 'Mostrar Tablón Común acoplado a la derecha'
+                    }
+                    className={`hidden lg:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
+                      dockedBoardOpen
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <PanelRight className="w-3.5 h-3.5" />
+                    <span>Tablón</span>
+                    {sharedBoardPendingCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
+                          sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-500'
+                        }`}
+                      >
+                        {sharedBoardPendingCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTabletBoardDrawerOpen(true)}
+                    title="Abrir panel rápido del Tablón Común"
+                    className="hidden md:flex lg:hidden relative h-9 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold items-center justify-center gap-1.5 transition"
+                  >
+                    <PanelRight className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Tablón</span>
+                    {sharedBoardPendingCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
+                          sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-600'
+                        }`}
+                      >
+                        {sharedBoardPendingCount}
+                      </span>
+                    )}
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setDockedBoardOpen((v) => !v)}
-                  title={
-                    dockedBoardOpen
-                      ? 'Ocultar panel lateral del Tablón Común'
-                      : 'Mostrar Tablón Común acoplado a la derecha'
-                  }
-                  className={`hidden lg:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
-                    dockedBoardOpen
+                  onClick={() => {
+                    setActiveTab('board');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  title="Abrir Tablón Común"
+                  className={`hidden sm:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
+                    activeTab === 'board'
                       ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                   }`}
                 >
-                  <PanelRight className="w-3.5 h-3.5" />
-                  <span>Tablón</span>
+                  <Megaphone
+                    className={`w-3.5 h-3.5 ${
+                      activeTab === 'board' ? 'text-white' : 'text-indigo-600'
+                    }`}
+                  />
+                  <span className="hidden lg:inline">Tablón</span>
                   {sharedBoardPendingCount > 0 && (
                     <span
                       className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
@@ -5369,56 +5861,7 @@ export function App() {
                     </span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setTabletBoardDrawerOpen(true)}
-                  title="Abrir panel rápido del Tablón Común"
-                  className="hidden md:flex lg:hidden relative h-9 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold items-center justify-center gap-1.5 transition"
-                >
-                  <PanelRight className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Tablón</span>
-                  {sharedBoardPendingCount > 0 && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
-                        sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-600'
-                      }`}
-                    >
-                      {sharedBoardPendingCount}
-                    </span>
-                  )}
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('board');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                title="Abrir Tablón Común"
-                className={`hidden sm:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
-                  activeTab === 'board'
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-                }`}
-              >
-                <Megaphone
-                  className={`w-3.5 h-3.5 ${
-                    activeTab === 'board' ? 'text-white' : 'text-indigo-600'
-                  }`}
-                />
-                <span className="hidden lg:inline">Tablón</span>
-                {sharedBoardPendingCount > 0 && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
-                      sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-500'
-                    }`}
-                  >
-                    {sharedBoardPendingCount}
-                  </span>
-                )}
-              </button>
-            )}
+              ))}
 
             {/* Botón Actualizar visible cuando la app está instalada en PC/móvil o hay nueva versión */}
             {(isInstalledPwa || pwaUpdateAvailable) && (
@@ -5762,6 +6205,28 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        setShowToolsMenu(false);
+                        setBoardPipOpen((v) => !v);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <PictureInPicture2 className="w-4 h-4 text-indigo-600" />
+                        Tablón flotante (PiP)
+                      </span>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                          boardPipOpen
+                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {boardPipOpen ? 'Activo' : 'Abrir'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         handleToggleAlarmSound();
                       }}
                       className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
@@ -5957,16 +6422,26 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Content — área de trabajo integrada estilo aplicación de PC */}
+      {/* Main Content — área de trabajo integrada estilo aplicación de PC / Tablet */}
       <main
         className={`w-full flex-1 overflow-x-hidden ${
-          activeTab === 'pizarra'
+          isWindowsModeActive
+            ? 'p-0'
+            : activeTab === 'pizarra'
             ? 'px-3 py-3 sm:px-4 lg:p-0'
             : 'max-w-[1600px] mx-auto px-3 sm:px-5 py-4 space-y-4'
         }`}
       >
         {(pwaUpdateAvailable || incomingUnitAlert || storageStats.isWarning || quotaAlert) && (
-          <div className={activeTab === 'pizarra' ? 'lg:px-4 lg:pt-3 space-y-3' : 'space-y-3'}>
+          <div
+            className={
+              isWindowsModeActive
+                ? 'px-3 pt-2 pb-1 space-y-2'
+                : activeTab === 'pizarra'
+                ? 'lg:px-4 lg:pt-3 space-y-3'
+                : 'space-y-3'
+            }
+          >
             {pwaUpdateAvailable && (
               <PwaUpdateBanner
                 onApplyUpdate={applyPwaUpdate}
@@ -5980,7 +6455,7 @@ export function App() {
                   if (incomingUnitAlert.ambulanceId) {
                     setQrSelectedAmbId(incomingUnitAlert.ambulanceId);
                   }
-                  setActiveTab('pizarra');
+                  navigateOrFocusTab('pizarra');
                   setIncomingUnitAlert(null);
                 }}
                 onDismiss={() => setIncomingUnitAlert(null)}
@@ -6037,363 +6512,109 @@ export function App() {
             </div>
           }
         >
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            ambulances={activeAmbulances}
-            preventiveSchedules={activePreventiveSchedules}
-            checklists={activeChecklists}
-            workOrders={activeWorkOrders}
-            spareParts={activeSpareParts}
-            onNavigate={setActiveTab}
-            onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
-            onCloseChecklistReport={handleCloseChecklistReport}
-            onOpenBreakdownReport={() => setShowBreakdownReportModal(true)}
-          />
-        )}
-
-        {activeTab === 'pizarra' && (
-          <div className="flex flex-col lg:flex-row items-stretch lg:min-h-[calc(100vh-84px)] lg:divide-x lg:divide-slate-200">
-            <div className="flex-1 min-w-0 w-full">
-              <PizarraView
-                ambulances={activeAmbulances}
-                workOrders={activeWorkOrders}
-                checklists={activeChecklists}
-                preventiveSchedules={activePreventiveSchedules}
-                workshops={activeWorkshops}
-                spareParts={activeSpareParts}
-                initialSelectedAmbulanceId={qrSelectedAmbId}
-                compactColumns={dockedBoardOpen}
-                onNavigateToUnitTab={(tab, ambId) => {
-                  setQrSelectedAmbId(ambId);
-                  if (tab === 'preventive') {
-                    setActiveTab('fleet');
-                    setFleetSubTab(
-                      currentRole === 'Encargado' ? 'preventive' : 'vehicles'
-                    );
-                  } else if (
-                    currentRole === 'Operador' &&
-                    tab === 'workorders'
-                  ) {
-                    setActiveTab('fleet');
-                    setFleetSubTab('vehicles');
-                  } else {
-                    if (tab === 'workorders') setOrdersSubTab('orders');
-                    if (tab === 'fleet') setFleetSubTab('vehicles');
-                    setActiveTab(tab);
-                  }
-                }}
-                onNavigateToWorkOrder={(woId, ambId) => {
-                  setQrSelectedAmbId(ambId);
-                  setFocusedWorkOrderId(woId);
-                  if (currentRole === 'Operador') {
-                    setActiveTab('fleet');
-                    setFleetSubTab('vehicles');
-                  } else {
-                    setOrdersSubTab('orders');
-                    setActiveTab('workorders');
-                  }
-                }}
-                onUpdateBoardTasks={handleUpdateBoardTasks}
-                onRestockFromPizarra={handleRestockVehiclePart}
-                onSendSelectedBreakdownsToWorkOrder={
-                  handleSendSelectedBreakdownsToWorkOrder
-                }
-                onResolveItemsInPlace={handleResolvePizarraItemsInPlace}
-                onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
-                onAddPartToWorkOrder={handleAddPartToWorkOrder}
-                onCloseChecklistReport={handleCloseChecklistReport}
-                onCloseWorkOrder={(woId) =>
-                  handleUpdateWorkOrderStatus(woId, 'Cerrada')
-                }
-                onCloseWorkOrderWithDetails={handleCloseWorkOrderFromPizarra}
-                currentRole={currentRole}
-                onSubmitQuickInspection={(checklistData) => {
-                  handleSubmitChecklist(checklistData, false, {});
-                  const ambTarget = activeAmbulances.find(
-                    (a) => a.id === checklistData.ambulanceId
-                  );
-                  const faultCount = checklistData.items.filter(
-                    (i) => i.status !== 'OK'
-                  ).length;
-                  logAudit(
-                    'Revisión rápida Pizarra',
-                    ambTarget
-                      ? `${ambTarget.code} (${ambTarget.plate})`
-                      : checklistData.ambulanceId,
-                    faultCount === 0
-                      ? 'Todo OK'
-                      : `${faultCount} incidencia(s) enviadas a Pizarra`
-                  );
-                }}
-                sharedBoardNotices={sharedBoard}
-                onSendUnitToSharedBoard={handleSendUnitToSharedBoard}
-                onOpenSharedBoardForUnit={(ambCode) => {
-                  setBoardSearchFilter(ambCode);
-                  setActiveTab('board');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                closedReports={closedReports}
-              />
-            </div>
-
-            {/* Columna 3 acoplada en PC (lg+): Tablón Común siempre a la vista */}
-            {dockedBoardOpen && (
-              <aside className="hidden lg:block w-[275px] xl:w-[310px] 2xl:w-[340px] shrink-0 print:hidden">
-                <DockedBoardPanel
-                  mode="docked"
-                  notices={sharedBoard}
-                  ambulances={activeAmbulances}
-                  onAddQuickNotice={handleAddSharedBoardNotice}
-                  onToggleDone={handleToggleSharedBoardDone}
-                  onSelectAmbulance={(ambId) => setQrSelectedAmbId(ambId)}
-                  onOpenFullBoard={() => {
-                    setActiveTab('board');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onClose={() => setDockedBoardOpen(false)}
-                />
-              </aside>
-            )}
-          </div>
-        )}
-
-        {/* Cajón deslizable del Tablón Común en Tablet (md) */}
-        {tabletBoardDrawerOpen && activeTab === 'pizarra' && (
-          <div className="hidden md:flex lg:hidden fixed inset-0 z-50 justify-end print:hidden">
-            <div
-              className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
-              onClick={() => setTabletBoardDrawerOpen(false)}
+          {isWindowsModeActive ? (
+            <DesktopWorkspace
+              windowsCatalog={desktopWindowsCatalog}
+              focusRequest={windowFocusRequest}
+              isPipOpen={boardPipOpen}
+              onTogglePip={() => setBoardPipOpen((v) => !v)}
+              onExitWindowsMode={() => setDesktopWindowsMode(false)}
             />
-            <div className="relative w-80 max-w-[85vw] h-full z-10">
-              <DockedBoardPanel
-                mode="drawer"
-                notices={sharedBoard}
-                ambulances={activeAmbulances}
-                onAddQuickNotice={handleAddSharedBoardNotice}
-                onToggleDone={handleToggleSharedBoardDone}
-                onSelectAmbulance={(ambId) => {
-                  setQrSelectedAmbId(ambId);
-                  setTabletBoardDrawerOpen(false);
-                }}
-                onOpenFullBoard={() => {
-                  setTabletBoardDrawerOpen(false);
-                  setActiveTab('board');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                onClose={() => setTabletBoardDrawerOpen(false)}
-              />
-            </div>
-          </div>
-        )}
+          ) : (
+            <>
+              {activeTab === 'dashboard' && renderDashboardView()}
 
-        {activeTab === 'board' && (
-          <SharedBoardView
-            notices={sharedBoard}
-            ambulances={activeAmbulances}
-            activeActorLabel={activeActorLabel}
-            isOnline={isOnline}
-            firebaseUserEmail={firebaseUserEmail}
-            realtimeLive={realtimeLive}
-            syncStatus={boardSyncStatus}
-            syncError={boardSyncError}
-            initialSearchQuery={boardSearchFilter}
-            onOpenCloudSync={() => setShowBackupModal(true)}
-            onAddNotice={handleAddSharedBoardNotice}
-            onToggleDone={handleToggleSharedBoardDone}
-            onTogglePin={handleToggleSharedBoardPin}
-            onDeleteNotice={handleDeleteSharedBoardNotice}
-            onSendToPizarra={handleSendSharedBoardNoticeToPizarra}
-            onOpenAmbulance={(ambId) => {
-              setQrSelectedAmbId(ambId);
-              setActiveTab('pizarra');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
+              {activeTab === 'pizarra' && (
+                <div className="flex flex-col lg:flex-row items-stretch lg:min-h-[calc(100vh-84px)] lg:divide-x lg:divide-slate-200">
+                  <div className="flex-1 min-w-0 w-full">
+                    {renderPizarraCore(dockedBoardOpen)}
+                  </div>
 
-        {(activeTab === 'fleet' || activeTab === 'preventive') && (
-          <div className="space-y-4">
-            {currentRole === 'Encargado' && (
-              <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('fleet');
-                    setFleetSubTab('vehicles');
-                  }}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
-                    fleetSubTab === 'vehicles' && activeTab === 'fleet'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Truck className="w-4 h-4" />
-                  Vehículos y Documentación ({activeAmbulances.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('fleet');
-                    setFleetSubTab('preventive');
-                  }}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
-                    fleetSubTab === 'preventive' || activeTab === 'preventive'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <CalendarClock className="w-4 h-4" />
-                  Mantenimiento Preventivo
-                </button>
-              </div>
-            )}
+                  {/* Columna 3 acoplada en PC (lg+): Tablón Común siempre a la vista */}
+                  {dockedBoardOpen && (
+                    <aside className="hidden lg:block w-[275px] xl:w-[310px] 2xl:w-[340px] shrink-0 print:hidden">
+                      <DockedBoardPanel
+                        mode="docked"
+                        notices={sharedBoard}
+                        ambulances={activeAmbulances}
+                        onAddQuickNotice={handleAddSharedBoardNotice}
+                        onToggleDone={handleToggleSharedBoardDone}
+                        onSelectAmbulance={(ambId) => setQrSelectedAmbId(ambId)}
+                        onOpenFullBoard={() => {
+                          setActiveTab('board');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onClose={() => setDockedBoardOpen(false)}
+                        onTogglePip={() => setBoardPipOpen((v) => !v)}
+                        isPipOpen={boardPipOpen}
+                      />
+                    </aside>
+                  )}
+                </div>
+              )}
 
-            {fleetSubTab === 'preventive' || activeTab === 'preventive' ? (
-              <PreventiveView
-                ambulances={activeAmbulances}
-                schedules={activePreventiveSchedules}
-                onAddSchedule={handleAddSchedule}
-                onAddSchedulesBulk={handleAddSchedulesBulk}
-                onUpdateSchedule={handleUpdateSchedule}
-                onDeleteSchedule={handleDeleteSchedule}
-                onCompletePreventive={handleCompletePreventive}
-                onGenerateWorkOrderFromPreventive={(sched) => {
-                  handleGenerateWorkOrderFromPreventive(sched);
-                  setOrdersSubTab('orders');
-                }}
-              />
-            ) : (
-              <FleetView
-                ambulances={activeAmbulances}
-                spareParts={activeSpareParts}
-                workOrders={activeWorkOrders}
-                checklists={activeChecklists}
-                preventiveSchedules={activePreventiveSchedules}
-                stockMovements={stockMovements}
-                workshops={activeWorkshops}
-                initialSelectedAmbulanceId={qrSelectedAmbId}
-                onAddAmbulance={handleAddAmbulance}
-                onUpdateAmbulance={handleUpdateAmbulance}
-                onDeleteAmbulance={handleDeleteAmbulance}
-                onUpdateStatus={handleUpdateAmbulanceStatus}
-                onUpdateMileage={handleUpdateMileage}
-                onUpdateLegalDates={handleUpdateLegalDates}
-                onUpdateVehicleDocument={handleUpdateVehicleDocument}
-                onLoadVehicleDocFile={handleLoadVehicleDocFile}
-                onOpenUnitDriveFolder={handleOpenUnitDriveFolder}
-                onUpdateBodyAndVisualState={handleUpdateBodyAndVisualState}
-                onRestockVehiclePart={handleRestockVehiclePart}
-                onUpdateVehiclePartQty={handleUpdateVehiclePartQty}
-                onAddPartToVehicleOnboard={handleAddPartToVehicleOnboard}
-                onRemovePartFromVehicleOnboard={handleRemovePartFromVehicleOnboard}
-              />
-            )}
-          </div>
-        )}
+              {/* Cajón deslizable del Tablón Común en Tablet (md) */}
+              {tabletBoardDrawerOpen && activeTab === 'pizarra' && (
+                <div className="hidden md:flex lg:hidden fixed inset-0 z-50 justify-end print:hidden">
+                  <div
+                    className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+                    onClick={() => setTabletBoardDrawerOpen(false)}
+                  />
+                  <div className="relative w-80 max-w-[85vw] h-full z-10">
+                    <DockedBoardPanel
+                      mode="drawer"
+                      notices={sharedBoard}
+                      ambulances={activeAmbulances}
+                      onAddQuickNotice={handleAddSharedBoardNotice}
+                      onToggleDone={handleToggleSharedBoardDone}
+                      onSelectAmbulance={(ambId) => {
+                        setQrSelectedAmbId(ambId);
+                        setTabletBoardDrawerOpen(false);
+                      }}
+                      onOpenFullBoard={() => {
+                        setTabletBoardDrawerOpen(false);
+                        setActiveTab('board');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      onClose={() => setTabletBoardDrawerOpen(false)}
+                      onTogglePip={() => {
+                        setTabletBoardDrawerOpen(false);
+                        setBoardPipOpen((v) => !v);
+                      }}
+                      isPipOpen={boardPipOpen}
+                    />
+                  </div>
+                </div>
+              )}
 
-        {activeTab === 'checklist' && (
-          <ChecklistView
-            ambulances={activeAmbulances}
-            checklists={activeChecklists}
-            workOrders={activeWorkOrders}
-            workshops={activeWorkshops}
-            closedReports={closedReports}
-            onSubmitChecklist={handleSubmitChecklist}
-            onCreateWorkOrderFromChecklist={handleCreateWorkOrderFromChecklist}
-            onCloseChecklistReport={handleCloseChecklistReport}
-          />
-        )}
-
-        {(activeTab === 'workorders' || activeTab === 'workshops') && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('workorders');
-                  setOrdersSubTab('orders');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
-                  ordersSubTab === 'orders' && activeTab === 'workorders'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <Wrench className="w-4 h-4" />
-                Órdenes Externas (
-                {activeWorkOrders.filter((w) => w.status !== 'Cerrada').length} abiertas)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('workorders');
-                  setOrdersSubTab('workshops');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
-                  ordersSubTab === 'workshops' || activeTab === 'workshops'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <Building2 className="w-4 h-4" />
-                Talleres Externos ({activeWorkshops.length})
-              </button>
-            </div>
-
-            {ordersSubTab === 'workshops' || activeTab === 'workshops' ? (
-              <WorkshopsView
-                workshops={activeWorkshops}
-                workOrders={activeWorkOrders}
-                ambulances={activeAmbulances}
-                currentRole={currentRole}
-                onAddWorkshop={handleAddWorkshop}
-                onUpdateWorkshop={handleUpdateWorkshop}
-                onDeleteWorkshop={handleDeleteWorkshop}
-              />
-            ) : (
-              <WorkOrdersView
-                ambulances={activeAmbulances}
-                workshops={activeWorkshops}
-                workOrders={activeWorkOrders}
-                spareParts={activeSpareParts}
-                currentRole={currentRole}
-                defaultReporterName={activeActorLabel}
-                initialSelectedWoId={focusedWorkOrderId}
-                onCreateWorkOrder={handleCreateWorkOrder}
-                onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
-                onAddPartToWorkOrder={handleAddPartToWorkOrder}
-                onRemovePartFromWorkOrder={handleRemovePartFromWorkOrder}
-                onUpdateWorkOrderDetails={handleUpdateWorkOrderDetails}
-                onUpdateWorkOrderSignatureAndPhotos={
-                  handleUpdateWorkOrderSignatureAndPhotos
-                }
-                onReopenWorkOrder={handleReopenWorkOrder}
-                onDeleteWorkOrder={handleDeleteWorkOrder}
-              />
-            )}
-          </div>
-        )}
-
-        {activeTab === 'parts' && (
-          <PartsInventoryView
-            spareParts={activeSpareParts}
-            ambulances={activeAmbulances}
-            workshops={activeWorkshops}
-            workOrders={activeWorkOrders}
-            stockMovements={stockMovements}
-            currentRole={currentRole}
-            onAddSparePart={handleAddSparePart}
-            onUpdateSparePart={handleUpdateSparePart}
-            onDeleteSparePart={handleDeleteSparePart}
-            onSetPhysicalStockCount={handleSetPhysicalStockCount}
-            onUpdatePartStock={handleUpdatePartStock}
-            onRecordCustomMovement={handleRecordCustomMovement}
-            onRestockVehiclePart={handleRestockVehiclePart}
-            onReceiveSupplierOrder={handleReceiveSupplierOrder}
-          />
-        )}
+              {activeTab === 'board' && renderBoardView()}
+              {(activeTab === 'fleet' || activeTab === 'preventive') &&
+                renderFleetSection()}
+              {activeTab === 'checklist' && renderChecklistView()}
+              {(activeTab === 'workorders' || activeTab === 'workshops') &&
+                renderWorkOrdersSection()}
+              {activeTab === 'parts' && renderPartsView()}
+            </>
+          )}
         </Suspense>
       </main>
+
+      {/* Ventana flotante siempre encima (Document PiP en PC Chrome/Edge, flotante arrastrable en Tablet) */}
+      <FloatingBoardPip
+        isOpen={boardPipOpen}
+        onClose={() => setBoardPipOpen(false)}
+        notices={sharedBoard}
+        ambulances={activeAmbulances}
+        onAddQuickNotice={handleAddSharedBoardNotice}
+        onToggleDone={handleToggleSharedBoardDone}
+        onSelectAmbulance={(ambId) => {
+          setQrSelectedAmbId(ambId);
+          navigateOrFocusTab('pizarra');
+        }}
+        onOpenFullBoard={() => {
+          navigateOrFocusTab('board');
+        }}
+      />
 
       {showBackupModal && (
         <Suspense fallback={null}>
@@ -6631,7 +6852,11 @@ export function App() {
         type="button"
         onClick={() => setShowAiModal(true)}
         title="Abrir Copiloto IA de Flota"
-        className="hidden md:flex fixed bottom-5 lg:bottom-11 right-5 z-40 px-4 py-2.5 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden"
+        className={`hidden md:flex fixed ${
+          isWindowsModeActive
+            ? 'bottom-14 lg:bottom-[86px]'
+            : 'bottom-5 lg:bottom-11'
+        } right-5 z-40 px-4 py-2.5 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden`}
       >
         <Sparkles className="w-4 h-4" />
         <span>Copiloto IA</span>

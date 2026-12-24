@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   Megaphone,
+  PictureInPicture2,
   Pin,
   Plus,
   Truck,
@@ -31,6 +32,8 @@ interface DockedBoardPanelProps {
   onSelectAmbulance: (ambulanceId: string) => void;
   onOpenFullBoard: () => void;
   onClose?: () => void;
+  onTogglePip?: () => void;
+  isPipOpen?: boolean;
   mode?: 'docked' | 'drawer';
 }
 
@@ -50,6 +53,8 @@ export const DockedBoardPanel: React.FC<DockedBoardPanelProps> = ({
   onSelectAmbulance,
   onOpenFullBoard,
   onClose,
+  onTogglePip,
+  isPipOpen = false,
   mode = 'docked',
 }) => {
   const [quickText, setQuickText] = useState('');
@@ -102,6 +107,21 @@ export const DockedBoardPanel: React.FC<DockedBoardPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onTogglePip && (
+            <button
+              type="button"
+              onClick={onTogglePip}
+              className={`p-1.5 rounded-lg border transition ${
+                isPipOpen
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white hover:bg-indigo-50 text-indigo-700 border-slate-200 hover:border-indigo-300'
+              }`}
+              title="Sacar Tablón en ventana flotante siempre encima (PiP)"
+              aria-label="Abrir Tablón en ventana flotante"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenFullBoard}

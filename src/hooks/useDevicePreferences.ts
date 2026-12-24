@@ -195,6 +195,9 @@ export const useDevicePreferences = () => {
   const [dockedBoardOpen, setDockedBoardOpen] = useState<boolean>(() =>
     safeLoadFromStorage<boolean>(`${STORAGE_KEY}_dockedBoardOpen`, true)
   );
+  const [desktopWindowsMode, setDesktopWindowsMode] = useState<boolean>(() =>
+    safeLoadFromStorage<boolean>(`${STORAGE_KEY}_desktopWindowsMode`, false)
+  );
   const [alarmSoundEnabled, setAlarmSoundEnabled] = useState<boolean>(() =>
     safeLoadFromStorage<boolean>(`${STORAGE_KEY}_alarm_sound`, true)
   );
@@ -269,6 +272,10 @@ export const useDevicePreferences = () => {
   useEffect(() => {
     safeSaveToStorage(`${STORAGE_KEY}_dockedBoardOpen`, dockedBoardOpen);
   }, [dockedBoardOpen]);
+
+  useEffect(() => {
+    safeSaveToStorage(`${STORAGE_KEY}_desktopWindowsMode`, desktopWindowsMode);
+  }, [desktopWindowsMode]);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -429,6 +436,8 @@ export const useDevicePreferences = () => {
     setSidebarCollapsed,
     dockedBoardOpen,
     setDockedBoardOpen,
+    desktopWindowsMode,
+    setDesktopWindowsMode,
     isInstalledPwa,
     canInstallPwa: Boolean(installPromptEvent),
     installPwa,
