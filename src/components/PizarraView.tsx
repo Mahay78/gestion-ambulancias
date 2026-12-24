@@ -32,7 +32,6 @@ import { QuickCloseWorkOrderModal } from './modals/QuickCloseWorkOrderModal';
 import { QuickInspectionModal } from './modals/QuickInspectionModal';
 import { getLastInspectionSummary } from '../constants/quickInspectionTemplate';
 import {
-  LayoutGrid,
   CheckCircle2,
   AlertTriangle,
   ArrowLeft,
@@ -360,6 +359,7 @@ interface PizarraViewProps {
     items: VehicleMissingSummaryItem[]
   ) => { action: 'created' | 'updated' | 'resolved' | 'noop'; itemCount: number };
   onOpenSharedBoardForUnit?: (ambulanceCode: string) => void;
+  compactColumns?: boolean;
   currentRole?: string;
   closedReports?: ClosedReportRecord[];
 }
@@ -387,6 +387,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   sharedBoardNotices = [],
   onSendUnitToSharedBoard,
   onOpenSharedBoardForUnit,
+  compactColumns = false,
   currentRole = 'Encargado',
   closedReports = [],
 }) => {
@@ -454,7 +455,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
 
   const handleSelectUnit = (ambId: string) => {
     setSelectedAmbId(ambId);
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
       window.setTimeout(() => {
         detailPanelRef.current?.scrollIntoView({
           behavior: 'smooth',
@@ -582,6 +583,83 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       ),
     [activeUnit, sharedBoardNotices]
   );
+
+  const handleSendActiveUnitToSharedBoard = () => {
+    if (!activeUnit || !onSendUnitToSharedBoard) return;
+    if (activeUnitMissingForBoard.length === 0 && !hasActiveBoardSummary) return;
+    const res = onSendUnitToSharedBoard(
+      activeUnit.amb,
+      activeUnitMissingForBoard
+    );
+    if (res.action === 'created') {
+      setBoardNotice({
+        text: `✅ ${activeUnit.amb.code} pasado al Tablón (${res.itemCount} pendiente${res.itemCount === 1 ? '' : 's'}).`,
+        ambulanceCode: activeUnit.amb.code,
+      });
+    } else if (res.action === 'updated') {
+      setBoardNotice({
+        text: `🔄 Tablón actualizado para ${activeUnit.amb.code} (${res.itemCount} pendiente${res.itemCount === 1 ? '' : 's'}).`,
+        ambulanceCode: activeUnit.amb.code,
+      });
+    } else if (res.action === 'resolved') {
+      setBoardNotice({
+        text: `✅ ${activeUnit.amb.code} marcado como al día en el Tablón.`,
+        ambulanceCode: activeUnit.amb.code,
+      });
+    }
+  };
+
+  // Atajos de teclado rápidos en PC dentro de Pizarra (↑↓ cambiar coche, T pasar al Tablón)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
+      if (
+        showQuickSendModal ||
+        showQuickInspectionModal ||
+        showClosedModal ||
+        Boolean(closingWo) ||
+        Boolean(resolvingInPlace) ||
+        Boolean(shiftSummaryModal)
+      ) {
+        return;
+      }
+      if (
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+        filteredSummaries.length > 1
+      ) {
+        e.preventDefault();
+        const curIdx = filteredSummaries.findIndex(
+          (u) => u.amb.id === activeUnit?.amb.id
+        );
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx =
+          ((curIdx < 0 ? 0 : curIdx) + delta + filteredSummaries.length) %
+          filteredSummaries.length;
+        setSelectedAmbId(filteredSummaries[nextIdx].amb.id);
+        return;
+      }
+      if (e.key.toLowerCase() === 't' && onSendUnitToSharedBoard) {
+        if (activeUnitMissingForBoard.length > 0 || hasActiveBoardSummary) {
+          e.preventDefault();
+          handleSendActiveUnitToSharedBoard();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
 
   const selectableBreakdowns = useMemo<PizarraTodoItem[]>(() => {
     if (!activeUnit) return [];
@@ -720,24 +798,10 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Cabecera de la Pizarra */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
-            <LayoutGrid className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-extrabold text-slate-900">
-              Pizarra de Unidades ({ambulances.length})
-            </h2>
-            <p className="text-xs text-slate-500">
-              Pulsa cualquier ambulancia para ver toda su lista de cosas por hacer
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+    <div className="space-y-3.5 lg:space-y-0 lg:flex lg:flex-col lg:min-h-[calc(100vh-84px)]">
+      {/* Barra compacta de filtros y acciones de Pizarra */}
+      <div className="bg-white rounded-2xl lg:rounded-none border border-slate-200 lg:border-0 lg:border-b px-3 py-2.5 lg:px-4 shadow-xs lg:shadow-none flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
           {(
             [
               'Todas',
@@ -752,7 +816,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               key={mode}
               type="button"
               onClick={() => setFilterMode(mode)}
-              className={`px-3 py-1.5 rounded-xl font-bold transition ${
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
                 filterMode === mode
                   ? mode === 'Críticas'
                     ? 'bg-rose-600 text-white'
@@ -765,32 +829,35 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               {mode}
             </button>
           ))}
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs shrink-0">
           <button
             type="button"
             onClick={handleOpenShiftSummary}
-            className="px-3 py-1.5 rounded-xl font-bold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1.5 shadow-xs"
+            className="px-2.5 py-1.5 rounded-lg font-bold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1.5 shadow-xs"
             title="Generar parte de cambio de turno con IA listo para WhatsApp"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Parte turno
+            <span>Parte turno</span>
           </button>
           <button
             type="button"
             onClick={() => setShowClosedModal(true)}
-            className="px-3 py-1.5 rounded-xl font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition flex items-center gap-1.5"
+            className="px-2.5 py-1.5 rounded-lg font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition flex items-center gap-1.5"
             title="Consultar historial de partes cerrados"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Cerrados ({closedReports.length})
+            <span>Cerrados ({closedReports.length})</span>
           </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-xl font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition flex items-center gap-1.5"
+            className="px-2.5 py-1.5 rounded-lg font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition flex items-center gap-1.5"
             title="Imprimir hoja del día"
           >
             <Printer className="w-3.5 h-3.5" />
-            Imprimir
+            <span className="hidden sm:inline">Imprimir</span>
           </button>
         </div>
       </div>
@@ -798,10 +865,23 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
       {/* Distribución: Tablero de Unidades (izq) + Lista de Cosas por Hacer (der) */}
       <div
         ref={boardTopRef}
-        className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start scroll-mt-20"
+        className="grid grid-cols-1 md:grid-cols-12 gap-4 lg:gap-0 lg:flex-1 lg:divide-x lg:divide-slate-200 items-start lg:items-stretch scroll-mt-20"
       >
-        {/* Tablero / Pizarra de Unidades */}
-        <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        {/* Columna 1: Tablero / Pizarra de Unidades */}
+        <div
+          className={`${
+            compactColumns
+              ? 'md:col-span-5'
+              : 'md:col-span-5 lg:col-span-6'
+          } lg:p-3.5 lg:bg-slate-50/70`}
+        >
+          <div
+            className={
+              compactColumns
+                ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 2xl:grid-cols-3 gap-2'
+                : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 gap-2.5'
+            }
+          >
           {filteredSummaries.map(({ amb, openWos, lastInspection, criticalCount, totalPending }) => {
             const isSelected = activeUnit?.amb.id === amb.id;
             const primaryOpenWo =
@@ -817,9 +897,9 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                 key={amb.id}
                 type="button"
                 onClick={() => handleSelectUnit(amb.id)}
-                className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between gap-2 ${
+                className={`p-3 rounded-xl border text-left transition flex flex-col justify-between gap-2 ${
                   isSelected
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-lg ring-2 ring-blue-500/40'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-md ring-2 ring-blue-500/40'
                     : criticalCount > 0
                     ? 'bg-rose-50/70 border-rose-200 hover:border-rose-400 text-slate-900'
                     : totalPending > 0
@@ -893,14 +973,17 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
               </button>
             );
           })}
+          </div>
         </div>
 
-        {/* Lista de Cosas por Hacer de la Unidad Seleccionada */}
+        {/* Columna 2: Inspector de la Unidad Seleccionada */}
         {activeUnit && (
           <div
             ref={detailPanelRef}
             key={activeUnit.amb.id}
-            className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-20 animate-panel-in"
+            className={`${
+              compactColumns ? 'md:col-span-7' : 'md:col-span-7 lg:col-span-6'
+            } bg-white rounded-2xl lg:rounded-none border border-slate-200 lg:border-0 shadow-sm lg:shadow-none overflow-hidden scroll-mt-20 animate-panel-in`}
           >
             {/* Franja semafórica superior + cabecera clara y ligera */}
             <div
@@ -926,7 +1009,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                           block: 'start',
                         })
                       }
-                      className="lg:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+                      className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       Unidades
@@ -976,28 +1059,7 @@ export const PizarraView: React.FC<PizarraViewProps> = ({
                         activeUnitMissingForBoard.length === 0 &&
                         !hasActiveBoardSummary
                       }
-                      onClick={() => {
-                        const res = onSendUnitToSharedBoard(
-                          activeUnit.amb,
-                          activeUnitMissingForBoard
-                        );
-                        if (res.action === 'created') {
-                          setBoardNotice({
-                            text: `✅ ${activeUnit.amb.code} pasado al Tablón (${res.itemCount} pendiente${res.itemCount === 1 ? '' : 's'}).`,
-                            ambulanceCode: activeUnit.amb.code,
-                          });
-                        } else if (res.action === 'updated') {
-                          setBoardNotice({
-                            text: `🔄 Tablón actualizado para ${activeUnit.amb.code} (${res.itemCount} pendiente${res.itemCount === 1 ? '' : 's'}).`,
-                            ambulanceCode: activeUnit.amb.code,
-                          });
-                        } else if (res.action === 'resolved') {
-                          setBoardNotice({
-                            text: `✅ ${activeUnit.amb.code} marcado como al día en el Tablón.`,
-                            ambulanceCode: activeUnit.amb.code,
-                          });
-                        }
-                      }}
+                      onClick={handleSendActiveUnitToSharedBoard}
                       className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition min-h-[38px] ${
                         activeUnitMissingForBoard.length === 0 &&
                         !hasActiveBoardSummary

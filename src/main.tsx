@@ -14,10 +14,19 @@ window.addEventListener('vite:preloadError', (event) => {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     let refreshing = false;
+    let waitingWorker: ServiceWorker | null = null;
+    let lastUpdateCheckAt = Date.now();
+
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (refreshing) return;
       refreshing = true;
       window.location.reload();
+    });
+
+    window.addEventListener('ambufleet:sw-apply-update', () => {
+      if (waitingWorker) {
+        waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+      }
     });
 
     navigator.serviceWorker
@@ -25,14 +34,8 @@ if ('serviceWorker' in navigator) {
       .then((registration) => {
         const notifyUpdate = (worker: ServiceWorker | null) => {
           if (!worker) return;
+          waitingWorker = worker;
           window.dispatchEvent(new CustomEvent('ambufleet:sw-update'));
-          window.addEventListener(
-            'ambufleet:sw-apply-update',
-            () => {
-              worker.postMessage({ type: 'SKIP_WAITING' });
-            },
-            { once: true }
-          );
         };
 
         if (registration.waiting && navigator.serviceWorker.controller) {
@@ -51,6 +54,25 @@ if ('serviceWorker' in navigator) {
             }
           });
         });
+
+        const checkForSwUpdate = () => {
+          if (!navigator.onLine) return;
+          lastUpdateCheckAt = Date.now();
+          registration.update().catch(() => {
+            // Ignorar fallos temporales de red al comprobar actualización
+          });
+        };
+
+        document.addEventListener('visibilitychange', () => {
+          if (
+            document.visibilityState === 'visible' &&
+            Date.now() - lastUpdateCheckAt > 5 * 60 * 1000
+          ) {
+            checkForSwUpdate();
+          }
+        });
+
+        window.setInterval(checkForSwUpdate, 30 * 60 * 1000);
       })
       .catch((err) =>
         console.warn('[AmbuFleet SW] Error al registrar Service Worker:', err)

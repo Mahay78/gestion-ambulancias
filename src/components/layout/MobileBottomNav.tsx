@@ -2,8 +2,8 @@ import React from 'react';
 import {
   ClipboardCheck,
   LayoutGrid,
+  Megaphone,
   Menu,
-  Package,
   Truck,
   Wrench,
 } from 'lucide-react';
@@ -11,6 +11,7 @@ import { UserRole } from '../../types';
 
 export type MobileNavTabId =
   | 'pizarra'
+  | 'board'
   | 'fleet'
   | 'workorders'
   | 'checklist'
@@ -20,6 +21,8 @@ interface MobileBottomNavProps {
   activeTab: string;
   currentRole?: UserRole;
   criticalCount?: number;
+  boardPendingCount?: number;
+  boardHasUrgent?: boolean;
   openOrdersCount?: number;
   onSelectTab: (tab: MobileNavTabId) => void;
   onOpenMenu: () => void;
@@ -29,6 +32,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
   currentRole = 'Encargado',
   criticalCount = 0,
+  boardPendingCount = 0,
+  boardHasUrgent = false,
   openOrdersCount = 0,
   onSelectTab,
   onOpenMenu,
@@ -38,7 +43,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     label: string;
     icon: React.ReactNode;
     badge?: number;
-    badgeTone?: 'rose' | 'amber';
+    badgeTone?: 'rose' | 'amber' | 'indigo';
   }[] = [
     {
       id: 'pizarra',
@@ -46,6 +51,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       icon: <LayoutGrid className="w-5 h-5" />,
       badge: criticalCount > 0 ? criticalCount : undefined,
       badgeTone: 'rose',
+    },
+    {
+      id: 'board',
+      label: 'Tablón',
+      icon: <Megaphone className="w-5 h-5" />,
+      badge: boardPendingCount > 0 ? boardPendingCount : undefined,
+      badgeTone: boardHasUrgent ? 'rose' : 'indigo',
     },
     {
       id: 'fleet',
@@ -65,17 +77,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           label: 'Partes',
           icon: <ClipboardCheck className="w-5 h-5" />,
         },
-    {
-      id: 'parts',
-      label: 'Almacén',
-      icon: <Package className="w-5 h-5" />,
-    },
   ];
 
   return (
     <nav
       aria-label="Navegación móvil"
-      className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.28)] print:hidden"
+      className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 safe-bottom shadow-[0_-4px_18px_rgba(15,23,42,0.08)] print:hidden"
     >
       <div className="grid grid-cols-5 items-center max-w-lg mx-auto">
         {tabs.map((tab) => {
@@ -93,20 +100,24 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               }}
               className={`relative py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition ${
                 isActive
-                  ? 'text-blue-400'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'text-blue-600'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <div
                 className={`relative p-1.5 rounded-xl transition ${
-                  isActive ? 'bg-blue-600/25 text-blue-300' : ''
+                  isActive ? 'bg-blue-50 text-blue-600' : ''
                 }`}
               >
                 {tab.icon}
                 {tab.badge !== undefined && tab.badge > 0 && (
                   <span
                     className={`absolute -top-1 -right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-black text-white flex items-center justify-center tabular-nums leading-none ${
-                      tab.badgeTone === 'rose' ? 'bg-rose-600' : 'bg-amber-500'
+                      tab.badgeTone === 'rose'
+                        ? 'bg-rose-600'
+                        : tab.badgeTone === 'indigo'
+                        ? 'bg-indigo-600'
+                        : 'bg-amber-500'
                     }`}
                   >
                     {tab.badge > 99 ? '99+' : tab.badge}
@@ -120,7 +131,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         <button
           type="button"
           onClick={onOpenMenu}
-          className="py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-slate-400 hover:text-slate-200 transition"
+          className="py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-slate-500 hover:text-slate-800 transition"
         >
           <div className="p-1.5 rounded-xl">
             <Menu className="w-5 h-5" />

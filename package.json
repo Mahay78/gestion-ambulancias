@@ -1,5 +1,6 @@
 {
   "name": "gestion-ambulancias",
+  "author": "Fran Callero",
   "private": true,
   "version": "1.0.0",
   "type": "module",

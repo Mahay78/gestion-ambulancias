@@ -181,6 +181,15 @@ export const HelpAndOnboardingModal: React.FC<HelpAndOnboardingModalProps> = ({
             </div>
           )}
         </div>
+
+        <div className="px-5 py-2.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>
+            <strong className="text-slate-700">Ambu-lzflota</strong> · Gestión de Flota de Ambulancias
+          </span>
+          <span>
+            Diseñado y creado por <strong className="text-slate-800">Fran Callero</strong> · © 2026
+          </span>
+        </div>
       </div>
     </div>
   );

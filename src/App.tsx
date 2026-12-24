@@ -228,6 +228,11 @@ import {
   Users,
   KeyRound,
   Megaphone,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
+  RefreshCw,
+  Palette,
 } from 'lucide-react';
 const AiAssistantModal = lazy(() =>
   import('./components/AiAssistantModal').then((m) => ({
@@ -288,6 +293,7 @@ import {
   IncomingUnitAlertData,
 } from './components/modals/IncomingUnitAlertBanner';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import { DockedBoardPanel } from './components/layout/DockedBoardPanel';
 
 type ActiveTab =
   | 'dashboard'
@@ -379,6 +385,7 @@ export function App() {
     return diag.signedIn && !diag.isAnonymous ? diag.email : null;
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const [tabletBoardDrawerOpen, setTabletBoardDrawerOpen] = useState<boolean>(false);
   const [showAiModal, setShowAiModal] = useState<boolean>(false);
   const [showBreakdownReportModal, setShowBreakdownReportModal] =
     useState<boolean>(false);
@@ -389,16 +396,25 @@ export function App() {
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
   const {
     isOnline,
-    darkMode,
-    setDarkMode,
+    visualTheme,
+    cycleVisualTheme,
     largeText,
     setLargeText,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    dockedBoardOpen,
+    setDockedBoardOpen,
+    isInstalledPwa,
+    canInstallPwa,
+    installPwa,
     alarmSoundEnabled,
     alarmSoundEnabledRef,
     toggleAlarmSound: handleToggleAlarmSound,
     pwaUpdateAvailable,
+    isCheckingUpdate,
     dismissPwaUpdate,
     applyPwaUpdate,
+    checkAndApplyAppUpdate,
   } = useDevicePreferences();
   const [incomingUnitAlert, setIncomingUnitAlert] =
     useState<IncomingUnitAlertData | null>(null);
@@ -4545,6 +4561,85 @@ export function App() {
       ? allNavItems
       : allNavItems.filter((item) => !item.encargadoOnly);
 
+  const availableUnitsCount = useMemo(
+    () => activeAmbulances.filter((a) => a.status === 'Disponible').length,
+    [activeAmbulances]
+  );
+  const inWorkshopUnitsCount = useMemo(
+    () => activeAmbulances.filter((a) => a.status === 'En taller').length,
+    [activeAmbulances]
+  );
+
+  // Atajos de teclado rápidos en PC (Ctrl+K búsqueda global, Esc cerrar, 1-6 cambiar vista)
+  useEffect(() => {
+    if (!isAuthenticated || isUnitReportMode) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowGlobalSearch((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (showGlobalSearch) setShowGlobalSearch(false);
+        if (showToolsMenu) setShowToolsMenu(false);
+        if (tabletBoardDrawerOpen) setTabletBoardDrawerOpen(false);
+        if (mobileSidebarOpen) setMobileSidebarOpen(false);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
+      const hasOpenModal =
+        showGlobalSearch ||
+        showAlertCenter ||
+        showAiModal ||
+        showBackupModal ||
+        showAuditLog ||
+        showHelpModal ||
+        showPinModal ||
+        showTeamModal ||
+        showSyncDiagnostics ||
+        showBreakdownReportModal;
+      if (hasOpenModal) return;
+
+      const idx = Number(e.key) - 1;
+      if (Number.isInteger(idx) && idx >= 0 && idx < navItems.length) {
+        const nextTab = navItems[idx].id;
+        setActiveTab(nextTab);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    isAuthenticated,
+    isUnitReportMode,
+    navItems,
+    showGlobalSearch,
+    showToolsMenu,
+    tabletBoardDrawerOpen,
+    mobileSidebarOpen,
+    showAlertCenter,
+    showAiModal,
+    showBackupModal,
+    showAuditLog,
+    showHelpModal,
+    showPinModal,
+    showTeamModal,
+    showSyncDiagnostics,
+    showBreakdownReportModal,
+  ]);
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const now = Date.now();
@@ -4763,52 +4858,90 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col lg:pl-64 pb-8">
-      {/* Sidebar Fijo en Escritorio (lg+) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:left-0 bg-slate-900 text-white border-r border-slate-800 z-40 shadow-xl">
-        <div className="px-4 py-4 border-b border-slate-800 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-600 flex items-center justify-center shadow-sm shrink-0">
-            <Activity className="w-6 h-6 text-white" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-lg font-extrabold tracking-tight truncate">
-              Ambu-<span className="text-rose-400">lzflota</span>
-            </h1>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">
-              {ambulances.length} Ambulancias • Flota
-            </p>
-          </div>
-        </div>
-
-        <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
-          {navItems.map((item) => {
+    <div
+      className={`min-h-screen bg-slate-50 flex flex-col pt-[52px] md:pl-16 ${
+        sidebarCollapsed ? 'lg:pl-16' : 'lg:pl-56'
+      } pb-20 md:pb-4 lg:pb-8 transition-[padding] duration-200`}
+    >
+      {/* Rail Compacto en Tablet (md) + Sidebar Plegable estilo PC (lg+) */}
+      <aside
+        className={`hidden md:flex md:flex-col md:fixed md:top-[52px] md:bottom-0 lg:bottom-8 md:left-0 md:w-16 ${
+          sidebarCollapsed ? 'lg:w-16' : 'lg:w-56'
+        } bg-slate-50 text-slate-800 border-r border-slate-200 z-30 transition-[width] duration-200 print:hidden`}
+      >
+        {/* Navegación principal */}
+        <nav className="flex-1 px-2 py-3 space-y-1 overflow-y-auto">
+          {navItems.map((item, idx) => {
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
+                type="button"
+                title={`${item.label}${idx < 6 ? ` (Tecla ${idx + 1})` : ''}`}
                 onClick={() => {
                   setActiveTab(item.id);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition ${
+                className={`relative w-full ${
+                  sidebarCollapsed
+                    ? 'px-2 py-2.5 justify-center'
+                    : 'px-2 py-2.5 md:justify-center lg:px-3 lg:justify-between'
+                } rounded-xl text-xs font-bold flex items-center gap-2 transition ${
                   isActive
-                    ? 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-950/40 ring-1 ring-blue-400/40'
-                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-slate-200/70 hover:text-slate-900'
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  {item.icon}
-                  <span className="truncate">{item.label}</span>
+                  <span className="shrink-0">{item.icon}</span>
+                  <span
+                    className={`truncate ${
+                      sidebarCollapsed ? 'hidden' : 'hidden lg:inline'
+                    }`}
+                  >
+                    {item.shortLabel || item.label}
+                  </span>
                 </span>
+
+                {/* Badge completo o atajo numérico cuando está expandido */}
+                <span
+                  className={`${
+                    sidebarCollapsed ? 'hidden' : 'hidden lg:flex'
+                  } items-center gap-1.5 shrink-0`}
+                >
+                  {item.badge !== undefined && item.badge > 0 ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isActive
+                          ? 'bg-white/25 text-white'
+                          : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  ) : (
+                    <span
+                      className={`text-[10px] font-mono ${
+                        isActive ? 'text-white/75' : 'text-slate-400'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                  )}
+                </span>
+
+                {/* Mini badge flotante cuando está en modo rail de iconos */}
                 {item.badge !== undefined && item.badge > 0 && (
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                    className={`${
+                      sidebarCollapsed ? 'flex' : 'flex lg:hidden'
+                    } absolute -top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-black items-center justify-center leading-none ${
                       isActive
                         ? 'bg-white text-blue-700'
                         : 'bg-rose-600 text-white'
                     }`}
                   >
-                    {item.badge}
+                    {item.badge > 99 ? '99+' : item.badge}
                   </span>
                 )}
               </button>
@@ -4816,39 +4949,92 @@ export function App() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-800 text-[11px] text-slate-400 space-y-2">
+        {/* Herramientas PC limpias al pie del menú lateral */}
+        <div className="p-2 border-t border-slate-200 text-xs text-slate-600 space-y-1">
+          <div
+            className={`${
+              sidebarCollapsed ? 'hidden' : 'hidden lg:block'
+            } px-2.5 pt-1 pb-0.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400`}
+          >
+            Herramientas PC
+          </div>
+          {canInstallPwa && (
+            <button
+              type="button"
+              onClick={() => void installPwa()}
+              title="Instalar Ambu-lzflota como aplicación de PC"
+              className={`w-full py-2 ${
+                sidebarCollapsed
+                  ? 'px-1.5 justify-center'
+                  : 'px-1.5 md:justify-center lg:px-2.5 lg:justify-start'
+              } rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center gap-2 shadow-xs`}
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className={sidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>
+                Instalar en PC
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowAiModal(true)}
-            className="w-full py-2 px-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-sm"
+            title="Asistente IA (Gratis)"
+            className={`w-full py-1.5 ${
+              sidebarCollapsed
+                ? 'px-1.5 justify-center'
+                : 'px-1.5 md:justify-center lg:px-2.5 lg:justify-start'
+            } rounded-xl hover:bg-indigo-50 text-indigo-700 font-bold text-xs flex items-center gap-2 transition`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Asistente IA (Gratis)
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+            <span className={sidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>
+              Asistente IA
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setShowBreakdownReportModal(true)}
-            className="w-full py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-bold text-[11px] flex items-center justify-center gap-1.5"
+            title="Informe Roturas (Jefe)"
+            className={`w-full py-1.5 ${
+              sidebarCollapsed
+                ? 'px-1.5 justify-center'
+                : 'px-1.5 md:justify-center lg:px-2.5 lg:justify-start'
+            } rounded-xl hover:bg-slate-200/70 text-slate-700 font-semibold text-xs flex items-center gap-2 transition`}
           >
-            <FileText className="w-3.5 h-3.5 text-rose-400" />
-            Informe Roturas (Jefe)
+            <FileText className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+            <span className={sidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>
+              Informe Roturas
+            </span>
           </button>
           <button
             type="button"
             onClick={() => openGoogleDriveFolder()}
-            className="w-full py-2 px-2.5 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-200 border border-emerald-800/80 font-bold text-[11px] flex items-center justify-center gap-1.5"
+            title="Abrir Google Drive"
+            className={`w-full py-1.5 ${
+              sidebarCollapsed
+                ? 'px-1.5 justify-center'
+                : 'px-1.5 md:justify-center lg:px-2.5 lg:justify-start'
+            } rounded-xl hover:bg-slate-200/70 text-slate-700 font-semibold text-xs flex items-center gap-2 transition`}
           >
-            <FolderOpen className="w-3.5 h-3.5 text-emerald-400" />
-            Abrir Google Drive
+            <FolderOpen className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className={sidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>
+              Google Drive
+            </span>
           </button>
           {currentRole === 'Encargado' && (
             <button
               type="button"
               onClick={() => setShowAuditLog(true)}
-              className="w-full py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-[11px] flex items-center justify-center gap-1.5"
+              title={`Registro Auditoría (${auditLogs.length})`}
+              className={`w-full py-1.5 ${
+                sidebarCollapsed
+                  ? 'px-1.5 justify-center'
+                  : 'px-1.5 md:justify-center lg:px-2.5 lg:justify-start'
+              } rounded-xl hover:bg-slate-200/70 text-slate-700 font-semibold text-xs flex items-center gap-2 transition`}
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              Registro Auditoría ({auditLogs.length})
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className={sidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>
+                Auditoría ({auditLogs.length})
+              </span>
             </button>
           )}
           <button
@@ -4861,21 +5047,27 @@ export function App() {
               );
               setShowBackupModal(true);
             }}
-            className="w-full py-2 px-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-800/80 font-bold text-[11px] flex items-center justify-center gap-1.5"
+            title="Copiar Enlace de Parte Unidad"
+            className={`w-full py-1.5 ${
+              sidebarCollapsed
+                ? 'px-1.5 justify-center'
+                : 'px-1.5 md:justify-center lg:px-2.5 lg:justify-start'
+            } rounded-xl hover:bg-rose-50 text-rose-700 font-semibold text-xs flex items-center gap-2 transition`}
           >
-            <AlertTriangle className="w-3.5 h-3.5" />
-            Enlace Parte Unidad
-          </button>
-          <div className="flex items-center justify-between">
-            <span>Rol activo:</span>
-            <strong className="text-white">{currentRole}</strong>
-          </div>
-          <div className="flex items-center justify-between">
-            <span>Estado:</span>
-            <span className={isOnline ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-              {isOnline ? (realtimeLive ? 'Sync En Vivo' : 'Online PWA') : 'Offline'}
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className={sidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>
+              Parte Unidad
             </span>
-          </div>
+          </button>
+          {/* Botón abrir menú completo en Tablet (md) */}
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            title="Expandir menú en tablet"
+            className="md:flex lg:hidden w-full py-2 px-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 items-center justify-center"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
         </div>
       </aside>
 
@@ -4883,20 +5075,20 @@ export function App() {
       {mobileSidebarOpen && (
         <div className="lg:hidden fixed inset-0 z-50 flex">
           <div
-            className="fixed inset-0 bg-slate-900/65 backdrop-blur-sm"
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setMobileSidebarOpen(false)}
           />
-          <aside className="relative w-72 max-w-[82vw] bg-slate-900 text-white h-full flex flex-col shadow-2xl border-r border-slate-800 z-10">
-            <div className="px-4 py-4 border-b border-slate-800 flex items-center justify-between">
+          <aside className="relative w-72 max-w-[82vw] bg-slate-50 text-slate-900 h-full flex flex-col shadow-2xl border-r border-slate-200 z-10">
+            <div className="px-4 py-3.5 border-b border-slate-200 bg-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-rose-600 flex items-center justify-center shadow-sm">
-                  <Activity className="w-5 h-5 text-white" />
+                <div className="w-8 h-8 rounded-xl bg-rose-600 flex items-center justify-center shadow-xs">
+                  <Activity className="w-4 h-4 text-white" />
                 </div>
                 <div>
-                  <h2 className="text-base font-extrabold tracking-tight">
-                    Ambu-<span className="text-rose-400">lzflota</span>
+                  <h2 className="text-sm font-extrabold tracking-tight text-slate-900">
+                    Ambu-<span className="text-rose-600">lzflota</span>
                   </h2>
-                  <p className="text-[10px] text-slate-400 font-semibold">
+                  <p className="text-[10px] text-slate-500 font-semibold">
                     Menú Principal
                   </p>
                 </div>
@@ -4904,27 +5096,29 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(false)}
-                className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white"
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900"
+                aria-label="Cerrar menú"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
+            <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
               {navItems.map((item) => {
                 const isActive = activeTab === item.id;
                 return (
                   <button
                     key={item.id}
+                    type="button"
                     onClick={() => {
                       setActiveTab(item.id);
                       setMobileSidebarOpen(false);
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
-                    className={`w-full px-3.5 py-3 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition ${
+                    className={`w-full px-3 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition ${
                       isActive
-                        ? 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md ring-1 ring-blue-400/40'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-slate-200/70 hover:text-slate-900'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -4935,7 +5129,7 @@ export function App() {
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
                           isActive
-                            ? 'bg-white text-blue-700'
+                            ? 'bg-white/25 text-white'
                             : 'bg-rose-600 text-white'
                         }`}
                       >
@@ -4947,31 +5141,56 @@ export function App() {
               })}
             </nav>
 
-            <div className="p-3 border-t border-slate-800 space-y-2 text-xs">
+            <div className="p-3 border-t border-slate-200 bg-white space-y-2 text-xs">
+              {canInstallPwa && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSidebarOpen(false);
+                    void installPwa();
+                  }}
+                  className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold flex items-center justify-center gap-1.5 shadow-xs"
+                >
+                  <Download className="w-4 h-4" />
+                  Instalar App en este dispositivo
+                </button>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setDarkMode((v) => !v)}
-                  className={`py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 border ${
-                    darkMode
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                      : 'bg-slate-800 text-slate-200 border-slate-700'
+                  onClick={cycleVisualTheme}
+                  className={`py-2 px-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 border ${
+                    visualTheme === 'dark'
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                      : visualTheme === 'pastel'
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                      : 'bg-slate-100 text-slate-700 border-slate-200'
                   }`}
                 >
-                  {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                  {darkMode ? 'Modo Día' : 'Nocturno'}
+                  {visualTheme === 'dark' ? (
+                    <Moon className="w-4 h-4" />
+                  ) : visualTheme === 'pastel' ? (
+                    <Palette className="w-4 h-4" />
+                  ) : (
+                    <Sun className="w-4 h-4" />
+                  )}
+                  {visualTheme === 'dark'
+                    ? 'Nocturno'
+                    : visualTheme === 'pastel'
+                    ? 'Pastel'
+                    : 'Modo Día'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setLargeText((v) => !v)}
-                  className={`py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 border ${
+                  className={`py-2 px-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 border ${
                     largeText
-                      ? 'bg-blue-600 text-white border-blue-400'
-                      : 'bg-slate-800 text-slate-200 border-slate-700'
+                      ? 'bg-blue-600 text-white border-blue-500'
+                      : 'bg-slate-100 text-slate-700 border-slate-200'
                   }`}
                 >
                   <Type className="w-4 h-4" />
-                  {largeText ? 'Texto Normal' : 'Texto Grande'}
+                  {largeText ? 'Normal' : 'Texto +'}
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -4981,7 +5200,7 @@ export function App() {
                     setMobileSidebarOpen(false);
                     setShowBackupModal(true);
                   }}
-                  className="py-2.5 px-3 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center gap-1.5"
+                  className="py-2 px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-center gap-1.5"
                 >
                   <Download className="w-4 h-4" />
                   Backup ({storageStats.usagePercent}%)
@@ -4992,9 +5211,9 @@ export function App() {
                     setMobileSidebarOpen(false);
                     setShowHelpModal(true);
                   }}
-                  className="py-2.5 px-3 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 font-bold flex items-center justify-center gap-1.5"
+                  className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold flex items-center justify-center gap-1.5"
                 >
-                  <HelpCircle className="w-4 h-4 text-emerald-400" />
+                  <HelpCircle className="w-4 h-4 text-emerald-600" />
                   Ayuda / RGPD
                 </button>
               </div>
@@ -5005,51 +5224,82 @@ export function App() {
                     setMobileSidebarOpen(false);
                     setShowAuditLog(true);
                   }}
-                  className="w-full py-2.5 px-3 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 font-bold flex items-center justify-center gap-1.5"
+                  className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold flex items-center justify-center gap-1.5"
                 >
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
                   Auditoría ({auditLogs.length})
                 </button>
               )}
+              <p className="pt-1 text-center text-[10px] text-slate-500 font-medium">
+                © 2026 Ambu-lzflota · Creado por <span className="text-slate-700 font-semibold">Fran Callero</span>
+              </p>
             </div>
           </aside>
         </div>
       )}
 
-      {/* Top Navbar adaptada a Móvil, Tablet y Escritorio */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 safe-top shadow-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+      {/* Barra Superior fija de lado a lado estilo Aplicación de PC / Tablet / Móvil */}
+      <header className="fixed top-0 inset-x-0 h-[52px] bg-slate-50/95 backdrop-blur-md text-slate-900 border-b border-slate-200 z-40 safe-top print:hidden">
+        <div className="w-full h-full px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Izquierda: Menú móvil / Plegar menú PC + Marca */}
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="Abrir menú lateral"
-              className="lg:hidden p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 shrink-0"
+              className="md:hidden p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="lg:hidden w-8 h-8 rounded-xl bg-rose-600 flex items-center justify-center shadow-sm shrink-0">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              className="hidden lg:flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition shrink-0"
+              title={sidebarCollapsed ? 'Expandir menú lateral' : 'Plegar menú lateral'}
+              aria-label={sidebarCollapsed ? 'Expandir menú lateral' : 'Plegar menú lateral'}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+
+            <div className="w-7 h-7 rounded-lg bg-rose-600 flex items-center justify-center shadow-xs shrink-0">
               <Activity className="w-4 h-4 text-white" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="lg:hidden text-sm sm:text-lg font-extrabold tracking-tight truncate">
-                  Ambu-<span className="text-rose-400">lzflota</span>
-                </h1>
-                <span className="hidden lg:inline-block text-xs font-extrabold text-white">
-                  {navItems.find((n) => n.id === activeTab)?.label || 'Panel General'}
-                </span>
-                <span className="hidden md:inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                  {ambulances.length} Ambulancias • Talleres Externos
-                </span>
-              </div>
-              <p className="hidden sm:block text-[11px] sm:text-xs text-slate-400 truncate">
-                Disponibilidad, vencimientos 30/15/7d, órdenes a talleres externos y stock propio
-              </p>
+            <div className="min-w-0 flex items-center gap-2">
+              <h1 className="text-sm font-extrabold tracking-tight truncate text-slate-900">
+                Ambu-<span className="text-rose-600">lzflota</span>
+              </h1>
+              <span className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-md bg-white text-slate-500 border border-slate-200 text-[10px] font-bold shrink-0">
+                Escritorio PC
+              </span>
+              <span className="hidden xl:inline-block text-slate-300">/</span>
+              <span className="hidden xl:inline-block text-xs font-bold text-slate-600 truncate">
+                {navItems.find((n) => n.id === activeTab)?.shortLabel || 'Panel'}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
+          {/* Centro: Barra de búsqueda rápida tipo aplicación de PC (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={() => setShowGlobalSearch(true)}
+            title="Búsqueda rápida en toda la flota (Ctrl+K)"
+            className="hidden md:flex flex-1 max-w-md h-8 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 hover:border-slate-300 text-slate-500 hover:text-slate-800 text-xs font-medium items-center justify-between gap-2 transition"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Search className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="truncate">Buscar coche, matrícula, avería o SKU...</span>
+            </span>
+            <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-500 shrink-0">
+              Ctrl K
+            </kbd>
+          </button>
+
+          {/* Derecha: Acciones esenciales */}
+          <div className="flex items-center gap-1.5 shrink-0 relative">
             <button
               type="button"
               onClick={() => setShowAiModal(true)}
@@ -5059,48 +5309,173 @@ export function App() {
               <Sparkles className="w-3.5 h-3.5" />
               <span>IA</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setShowGlobalSearch(true)}
-              title="Búsqueda global en toda la flota"
-              className="hidden sm:flex h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold items-center justify-center gap-1.5 border border-slate-700 transition"
-            >
-              <Search className="w-3.5 h-3.5 text-blue-400" />
-              <span className="hidden md:inline">Buscar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('board');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              title="Abrir Tablón Común (cosas que faltan y avisos para todos)"
-              className={`relative h-9 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
-                activeTab === 'board'
-                  ? 'bg-indigo-600 text-white border-indigo-500 shadow-xs'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-              }`}
-            >
-              <Megaphone className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-indigo-300" />
-              <span className="hidden md:inline">Tablón</span>
-              {sharedBoardPendingCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
-                    sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-500'
+
+            {canInstallPwa && (
+              <button
+                type="button"
+                onClick={() => void installPwa()}
+                title="Instalar Ambu-lzflota como aplicación en este dispositivo"
+                className="flex md:hidden h-9 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold items-center justify-center gap-1 shadow-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Instalar</span>
+              </button>
+            )}
+
+            {/* Toggle Tablón lateral acoplado en PC (lg+) / deslizable en Tablet (md) cuando estás en Pizarra */}
+            {activeTab === 'pizarra' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDockedBoardOpen((v) => !v)}
+                  title={
+                    dockedBoardOpen
+                      ? 'Ocultar panel lateral del Tablón Común'
+                      : 'Mostrar Tablón Común acoplado a la derecha'
+                  }
+                  className={`hidden lg:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
+                    dockedBoardOpen
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                   }`}
                 >
-                  {sharedBoardPendingCount}
+                  <PanelRight className="w-3.5 h-3.5" />
+                  <span>Tablón</span>
+                  {sharedBoardPendingCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
+                        sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-500'
+                      }`}
+                    >
+                      {sharedBoardPendingCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTabletBoardDrawerOpen(true)}
+                  title="Abrir panel rápido del Tablón Común"
+                  className="hidden md:flex lg:hidden relative h-9 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold items-center justify-center gap-1.5 transition"
+                >
+                  <PanelRight className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Tablón</span>
+                  {sharedBoardPendingCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
+                        sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-600'
+                      }`}
+                    >
+                      {sharedBoardPendingCount}
+                    </span>
+                  )}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('board');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                title="Abrir Tablón Común"
+                className={`hidden sm:flex relative h-9 px-2.5 rounded-xl text-xs font-bold items-center justify-center gap-1.5 border transition ${
+                  activeTab === 'board'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                }`}
+              >
+                <Megaphone
+                  className={`w-3.5 h-3.5 ${
+                    activeTab === 'board' ? 'text-white' : 'text-indigo-600'
+                  }`}
+                />
+                <span className="hidden lg:inline">Tablón</span>
+                {sharedBoardPendingCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none ${
+                      sharedBoardHasUrgent ? 'bg-rose-600' : 'bg-indigo-500'
+                    }`}
+                  >
+                    {sharedBoardPendingCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Botón Actualizar visible cuando la app está instalada en PC/móvil o hay nueva versión */}
+            {(isInstalledPwa || pwaUpdateAvailable) && (
+              <button
+                type="button"
+                onClick={() => void checkAndApplyAppUpdate()}
+                disabled={isCheckingUpdate}
+                title={
+                  pwaUpdateAvailable
+                    ? 'Nueva versión lista — pulsa para actualizar ahora'
+                    : 'Comprobar y actualizar la aplicación instalada'
+                }
+                aria-label="Actualizar aplicación"
+                className={`relative h-9 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                  pwaUpdateAvailable
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    isCheckingUpdate ? 'animate-spin' : ''
+                  } ${pwaUpdateAvailable ? 'text-white' : 'text-blue-600'}`}
+                />
+                <span className={pwaUpdateAvailable ? 'inline' : 'hidden xl:inline'}>
+                  {isCheckingUpdate
+                    ? 'Actualizando...'
+                    : pwaUpdateAvailable
+                    ? 'Nueva versión'
+                    : 'Actualizar'}
                 </span>
+                {pwaUpdateAvailable && !isCheckingUpdate && (
+                  <span className="w-2 h-2 rounded-full bg-amber-300 animate-ping" />
+                )}
+              </button>
+            )}
+
+            {/* Interruptor rápido 1-clic Modo Pastel / Nocturno / Día */}
+            <button
+              type="button"
+              onClick={cycleVisualTheme}
+              title={
+                visualTheme === 'pastel'
+                  ? 'Modo Pastel activo — pulsa para Nocturno'
+                  : visualTheme === 'dark'
+                  ? 'Modo Nocturno activo — pulsa para Día claro'
+                  : 'Modo Día activo — pulsa para Pastel suave'
+              }
+              aria-label="Cambiar modo visual (Pastel, Nocturno o Día)"
+              className="h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 flex items-center justify-center gap-1.5 text-xs font-semibold transition"
+            >
+              {visualTheme === 'pastel' ? (
+                <Palette className="w-4 h-4 text-indigo-600" />
+              ) : visualTheme === 'dark' ? (
+                <Moon className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Sun className="w-4 h-4 text-amber-500" />
               )}
+              <span className="hidden 2xl:inline">
+                {visualTheme === 'pastel'
+                  ? 'Pastel'
+                  : visualTheme === 'dark'
+                  ? 'Noche'
+                  : 'Día'}
+              </span>
             </button>
+
             <button
               type="button"
               onClick={() => setShowAlertCenter(true)}
               title="Centro único de alertas"
-              className="relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700 transition"
+              className="relative h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-200 transition"
             >
-              <Bell className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-400" />
-              <span className="hidden xl:inline">Alertas</span>
+              <Bell className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-500" />
+              <span className="hidden 2xl:inline">Alertas</span>
               {totalAlertsCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
                   {totalAlertsCount}
@@ -5108,11 +5483,11 @@ export function App() {
               )}
             </button>
             {/* Selector de Rol / Encargado Activo */}
-            <div className="hidden sm:flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-xl px-2.5 h-9 text-xs">
+            <div className="hidden sm:flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-xl px-2.5 h-9 text-xs">
               {currentRole === 'Encargado' && activeManager?.isOwner ? (
-                <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               ) : (
-                <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
               )}
               <select
                 value={currentRole}
@@ -5142,7 +5517,7 @@ export function App() {
                   }
                 }}
                 aria-label="Seleccionar rol o encargado activo"
-                className="bg-transparent text-white font-bold text-xs focus:outline-none cursor-pointer"
+                className="bg-transparent text-slate-900 font-bold text-xs focus:outline-none cursor-pointer"
               >
                 <option value="Encargado" className="text-slate-900">
                   {currentRole === 'Encargado' && activeManager
@@ -5164,14 +5539,14 @@ export function App() {
                 type="button"
                 onClick={() => setShowTeamModal(true)}
                 title="Gestionar equipo de encargados y PINs personales"
-                className="hidden md:flex relative h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold items-center justify-center gap-1.5 border border-slate-700 transition"
+                className="hidden md:flex relative h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold items-center justify-center gap-1.5 border border-slate-200 transition"
               >
-                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden xl:inline">PINs</span>
+                <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                <span className="hidden 2xl:inline">PINs</span>
                 {activeManager?.isOwner &&
                   managerProfiles.some((m) => m.active && !m.pinHash) && (
                     <span
-                      className="w-2 h-2 rounded-full bg-amber-400"
+                      className="w-2 h-2 rounded-full bg-amber-500"
                       title="Hay encargados pendientes de asignar PIN"
                     />
                   )}
@@ -5185,23 +5560,23 @@ export function App() {
                   ? 'Abrir diagnóstico de sincronización y cola offline'
                   : 'Modo sin conexión activo: pulsa para ver cola pendiente'
               }
-              className={`hidden lg:flex h-9 px-2.5 rounded-xl text-[11px] font-bold items-center gap-1.5 border transition hover:brightness-110 ${
+              className={`hidden xl:flex h-9 px-2.5 rounded-xl text-[11px] font-bold items-center gap-1.5 border transition ${
                 !isOnline
-                  ? 'bg-amber-950/80 text-amber-300 border-amber-700'
+                  ? 'bg-amber-50 text-amber-800 border-amber-300'
                   : pendingSyncKeys.length > 0
-                  ? 'bg-blue-950/80 text-blue-200 border-blue-700'
-                  : 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
+                  ? 'bg-blue-50 text-blue-800 border-blue-300'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
               }`}
             >
               {isOnline ? (
                 <>
                   <Wifi className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">
+                  <span>
                     {pendingSyncKeys.length > 0
                       ? `Pendiente (${pendingSyncKeys.length})`
                       : realtimeLive
-                      ? 'Sync En Vivo'
-                      : 'Online PWA'}
+                      ? 'En Vivo'
+                      : 'Online'}
                   </span>
                 </>
               ) : (
@@ -5223,12 +5598,12 @@ export function App() {
                 aria-label="Herramientas y ajustes"
                 className={`h-9 w-9 sm:w-auto sm:px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition ${
                   showToolsMenu
-                    ? 'bg-blue-600 text-white border-blue-400'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                    ? 'bg-blue-600 text-white border-blue-500'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                 }`}
               >
                 <MoreVertical className="w-4 h-4" />
-                <span className="hidden lg:inline">Herramientas</span>
+                <span className="hidden xl:inline">Más</span>
               </button>
 
               {showToolsMenu && (
@@ -5237,40 +5612,89 @@ export function App() {
                     className="fixed inset-0 z-40"
                     onClick={() => setShowToolsMenu(false)}
                   />
-                  <div className="absolute right-0 mt-2 w-60 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-2 z-50 space-y-1 text-xs text-slate-200">
+                  <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-slate-200 shadow-2xl p-2 z-50 space-y-1 text-xs text-slate-700">
+                    {canInstallPwa && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          void installPwa();
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-between gap-2 font-bold mb-1"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Download className="w-4 h-4" />
+                          Instalar App en PC / Móvil
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isCheckingUpdate}
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        void checkAndApplyAppUpdate();
+                      }}
+                      className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 font-semibold ${
+                        pwaUpdateAvailable
+                          ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <RefreshCw
+                          className={`w-4 h-4 ${
+                            isCheckingUpdate ? 'animate-spin' : ''
+                          } ${pwaUpdateAvailable ? 'text-emerald-600' : 'text-blue-600'}`}
+                        />
+                        {isCheckingUpdate
+                          ? 'Comprobando versión...'
+                          : pwaUpdateAvailable
+                          ? 'Instalar nueva versión'
+                          : 'Actualizar app'}
+                      </span>
+                      {pwaUpdateAvailable && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold">
+                          Nueva
+                        </span>
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         setShowToolsMenu(false);
                         setShowGlobalSearch(true);
                       }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Search className="w-4 h-4 text-blue-400" />
+                        <Search className="w-4 h-4 text-blue-600" />
                         Búsqueda global
                       </span>
+                      <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-500">
+                        Ctrl K
+                      </kbd>
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         handleToggleAlarmSound();
                       }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
                         {alarmSoundEnabled ? (
-                          <Volume2 className="w-4 h-4 text-emerald-400" />
+                          <Volume2 className="w-4 h-4 text-emerald-600" />
                         ) : (
                           <VolumeX className="w-4 h-4 text-slate-400" />
                         )}
                         Alarma de partes
                       </span>
                       <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
                           alarmSoundEnabled
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-slate-800 text-slate-400'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
                         }`}
                       >
                         {alarmSoundEnabled ? 'Activa' : 'Muda'}
@@ -5278,31 +5702,37 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDarkMode((v) => !v)}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      onClick={cycleVisualTheme}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        {darkMode ? (
-                          <Sun className="w-4 h-4 text-amber-300" />
+                        {visualTheme === 'pastel' ? (
+                          <Palette className="w-4 h-4 text-indigo-600" />
+                        ) : visualTheme === 'dark' ? (
+                          <Moon className="w-4 h-4 text-amber-400" />
                         ) : (
-                          <Moon className="w-4 h-4 text-slate-300" />
+                          <Sun className="w-4 h-4 text-amber-500" />
                         )}
                         Modo visual
                       </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold">
-                        {darkMode ? 'Nocturno' : 'Día'}
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold">
+                        {visualTheme === 'pastel'
+                          ? 'Pastel'
+                          : visualTheme === 'dark'
+                          ? 'Nocturno'
+                          : 'Día'}
                       </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setLargeText((v) => !v)}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Type className="w-4 h-4 text-blue-400" />
+                        <Type className="w-4 h-4 text-blue-600" />
                         Tamaño de texto
                       </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold">
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold">
                         {largeText ? 'Grande' : 'Normal'}
                       </span>
                     </button>
@@ -5312,14 +5742,14 @@ export function App() {
                         setShowToolsMenu(false);
                         setShowSyncDiagnostics(true);
                       }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Activity className="w-4 h-4 text-emerald-400" />
+                        <Activity className="w-4 h-4 text-emerald-600" />
                         Diagnóstico Sync
                       </span>
                       {pendingSyncKeys.length > 0 && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold">
                           {pendingSyncKeys.length} pend.
                         </span>
                       )}
@@ -5330,13 +5760,13 @@ export function App() {
                         setShowToolsMenu(false);
                         setShowBackupModal(true);
                       }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Download className="w-4 h-4 text-blue-400" />
+                        <Download className="w-4 h-4 text-blue-600" />
                         Backup y Nube
                       </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-600/30 text-blue-200 font-mono font-bold">
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold">
                         {storageStats.usagePercent}%
                       </span>
                     </button>
@@ -5348,13 +5778,13 @@ export function App() {
                             setShowToolsMenu(false);
                             setShowTeamModal(true);
                           }}
-                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                         >
                           <span className="flex items-center gap-2.5">
-                            <Users className="w-4 h-4 text-amber-400" />
+                            <Users className="w-4 h-4 text-amber-600" />
                             Equipo y PINs
                           </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold truncate max-w-[90px]">
                             {activeManager?.name || 'Encargado'}
                           </span>
                         </button>
@@ -5364,13 +5794,13 @@ export function App() {
                             setShowToolsMenu(false);
                             setShowAuditLog(true);
                           }}
-                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                         >
                           <span className="flex items-center gap-2.5">
-                            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                            <ShieldCheck className="w-4 h-4 text-emerald-600" />
                             Auditoría
                           </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold">
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold">
                             {auditLogs.length}
                           </span>
                         </button>
@@ -5382,15 +5812,15 @@ export function App() {
                         setShowToolsMenu(false);
                         setShowHelpModal(true);
                       }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-800 flex items-center justify-between gap-2 font-semibold"
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 flex items-center justify-between gap-2 font-semibold"
                     >
                       <span className="flex items-center gap-2.5">
-                        <HelpCircle className="w-4 h-4 text-emerald-400" />
+                        <HelpCircle className="w-4 h-4 text-emerald-600" />
                         Ayuda / Guía / RGPD
                       </span>
                     </button>
-                    <div className="sm:hidden pt-1 mt-1 border-t border-slate-800 px-2 py-1.5 flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400">Usuario:</span>
+                    <div className="sm:hidden pt-1.5 mt-1 border-t border-slate-200 px-2 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Usuario:</span>
                       <select
                         value={currentRole}
                         onChange={(e) => {
@@ -5411,7 +5841,7 @@ export function App() {
                             saveActiveManagerId(null);
                           }
                         }}
-                        className="bg-slate-800 text-white font-bold text-xs px-2 py-1 rounded-lg border border-slate-700"
+                        className="bg-slate-100 text-slate-900 font-bold text-xs px-2 py-1 rounded-lg border border-slate-200"
                       >
                         <option value="Encargado">
                           {currentRole === 'Encargado' && activeManager
@@ -5435,70 +5865,80 @@ export function App() {
               type="button"
               onClick={handleLogout}
               title="Bloquear aplicación / Cerrar sesión"
-              className="w-9 h-9 sm:w-auto sm:px-3 rounded-xl bg-rose-950/90 hover:bg-rose-900 text-rose-100 text-xs font-semibold flex items-center justify-center gap-1.5 border border-rose-700/80 shadow-sm transition"
+              className="w-9 h-9 sm:w-auto sm:px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5 border border-rose-200 transition"
             >
               <LogOut className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden lg:inline">Salir</span>
+              <span className="hidden xl:inline">Salir</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 pb-24 md:py-6 md:pb-8 flex-1 space-y-4 overflow-x-hidden">
-        {pwaUpdateAvailable && (
-          <PwaUpdateBanner
-            onApplyUpdate={applyPwaUpdate}
-            onDismiss={dismissPwaUpdate}
-          />
-        )}
-        {incomingUnitAlert && (
-          <IncomingUnitAlertBanner
-            alert={incomingUnitAlert}
-            onViewInPizarra={() => {
-              if (incomingUnitAlert.ambulanceId) {
-                setQrSelectedAmbId(incomingUnitAlert.ambulanceId);
-              }
-              setActiveTab('pizarra');
-              setIncomingUnitAlert(null);
-            }}
-            onDismiss={() => setIncomingUnitAlert(null)}
-          />
-        )}
-        {/* Aviso automático de límite de almacenamiento local */}
-        {(storageStats.isWarning || quotaAlert) && (
-          <div
-            className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
-              storageStats.isCritical || quotaAlert
-                ? 'bg-rose-50 border-rose-300 text-rose-900'
-                : 'bg-amber-50 border-amber-300 text-amber-900'
-            }`}
-          >
-            <div className="flex items-center gap-2.5">
-              <AlertTriangle className="w-5 h-5 shrink-0 text-rose-600" />
-              <div>
-                <p className="font-bold">
-                  Aviso de límite de almacenamiento local ({storageStats.usagePercent}% ocupado —{' '}
-                  {formatBytes(storageStats.usedBytes)} de {formatBytes(storageStats.maxBytes)})
-                </p>
-                <p className="text-[11px] opacity-90">
-                  Te recomendamos descargar una copia de seguridad JSON o limpiar fotografías antiguas para evitar alcanzar el tope del navegador.
-                </p>
+      {/* Main Content — área de trabajo integrada estilo aplicación de PC */}
+      <main
+        className={`w-full flex-1 overflow-x-hidden ${
+          activeTab === 'pizarra'
+            ? 'px-3 py-3 sm:px-4 lg:p-0'
+            : 'max-w-[1600px] mx-auto px-3 sm:px-5 py-4 space-y-4'
+        }`}
+      >
+        {(pwaUpdateAvailable || incomingUnitAlert || storageStats.isWarning || quotaAlert) && (
+          <div className={activeTab === 'pizarra' ? 'lg:px-4 lg:pt-3 space-y-3' : 'space-y-3'}>
+            {pwaUpdateAvailable && (
+              <PwaUpdateBanner
+                onApplyUpdate={applyPwaUpdate}
+                onDismiss={dismissPwaUpdate}
+              />
+            )}
+            {incomingUnitAlert && (
+              <IncomingUnitAlertBanner
+                alert={incomingUnitAlert}
+                onViewInPizarra={() => {
+                  if (incomingUnitAlert.ambulanceId) {
+                    setQrSelectedAmbId(incomingUnitAlert.ambulanceId);
+                  }
+                  setActiveTab('pizarra');
+                  setIncomingUnitAlert(null);
+                }}
+                onDismiss={() => setIncomingUnitAlert(null)}
+              />
+            )}
+            {/* Aviso automático de límite de almacenamiento local */}
+            {(storageStats.isWarning || quotaAlert) && (
+              <div
+                className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+                  storageStats.isCritical || quotaAlert
+                    ? 'bg-rose-50 border-rose-300 text-rose-900'
+                    : 'bg-amber-50 border-amber-300 text-amber-900'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <AlertTriangle className="w-5 h-5 shrink-0 text-rose-600" />
+                  <div>
+                    <p className="font-bold">
+                      Aviso de límite de almacenamiento local ({storageStats.usagePercent}% ocupado —{' '}
+                      {formatBytes(storageStats.usedBytes)} de {formatBytes(storageStats.maxBytes)})
+                    </p>
+                    <p className="text-[11px] opacity-90">
+                      Te recomendamos descargar una copia de seguridad JSON o limpiar fotografías antiguas para evitar alcanzar el tope del navegador.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadJsonBackup}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold hover:bg-slate-800 shrink-0"
+                >
+                  Descargar Backup JSON Ahora
+                </button>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleDownloadJsonBackup}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold hover:bg-slate-800 shrink-0"
-            >
-              Descargar Backup JSON Ahora
-            </button>
+            )}
           </div>
         )}
 
         <Suspense
           fallback={
-            <div className="space-y-4 animate-pulse">
+            <div className="space-y-4 animate-pulse p-4">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {[1, 2, 3, 4].map((n) => (
                   <div
@@ -5529,83 +5969,138 @@ export function App() {
         )}
 
         {activeTab === 'pizarra' && (
-          <PizarraView
-            ambulances={activeAmbulances}
-            workOrders={activeWorkOrders}
-            checklists={activeChecklists}
-            preventiveSchedules={activePreventiveSchedules}
-            workshops={activeWorkshops}
-            spareParts={activeSpareParts}
-            initialSelectedAmbulanceId={qrSelectedAmbId}
-            onNavigateToUnitTab={(tab, ambId) => {
-              setQrSelectedAmbId(ambId);
-              if (tab === 'preventive') {
-                setActiveTab('fleet');
-                setFleetSubTab(
-                  currentRole === 'Encargado' ? 'preventive' : 'vehicles'
-                );
-              } else if (
-                currentRole === 'Operador' &&
-                tab === 'workorders'
-              ) {
-                setActiveTab('fleet');
-                setFleetSubTab('vehicles');
-              } else {
-                if (tab === 'workorders') setOrdersSubTab('orders');
-                if (tab === 'fleet') setFleetSubTab('vehicles');
-                setActiveTab(tab);
-              }
-            }}
-            onNavigateToWorkOrder={(woId, ambId) => {
-              setQrSelectedAmbId(ambId);
-              setFocusedWorkOrderId(woId);
-              if (currentRole === 'Operador') {
-                setActiveTab('fleet');
-                setFleetSubTab('vehicles');
-              } else {
-                setOrdersSubTab('orders');
-                setActiveTab('workorders');
-              }
-            }}
-            onUpdateBoardTasks={handleUpdateBoardTasks}
-            onRestockFromPizarra={handleRestockVehiclePart}
-            onSendSelectedBreakdownsToWorkOrder={
-              handleSendSelectedBreakdownsToWorkOrder
-            }
-            onResolveItemsInPlace={handleResolvePizarraItemsInPlace}
-            onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
-            onAddPartToWorkOrder={handleAddPartToWorkOrder}
-            onCloseChecklistReport={handleCloseChecklistReport}
-            onCloseWorkOrder={(woId) =>
-              handleUpdateWorkOrderStatus(woId, 'Cerrada')
-            }
-            onCloseWorkOrderWithDetails={handleCloseWorkOrderFromPizarra}
-            currentRole={currentRole}
-            onSubmitQuickInspection={(checklistData) => {
-              handleSubmitChecklist(checklistData, false, {});
-              const ambTarget = activeAmbulances.find(
-                (a) => a.id === checklistData.ambulanceId
-              );
-              const faultCount = checklistData.items.filter(
-                (i) => i.status !== 'OK'
-              ).length;
-              logAudit(
-                'Revisión rápida Pizarra',
-                ambTarget ? `${ambTarget.code} (${ambTarget.plate})` : checklistData.ambulanceId,
-                faultCount === 0
-                  ? 'Todo OK'
-                  : `${faultCount} incidencia(s) enviadas a Pizarra`
-              );
-            }}
-            sharedBoardNotices={sharedBoard}
-            onSendUnitToSharedBoard={handleSendUnitToSharedBoard}
-            onOpenSharedBoardForUnit={(ambCode) => {
-              setBoardSearchFilter(ambCode);
-              setActiveTab('board');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            closedReports={closedReports}
-          />
+          <div className="flex flex-col lg:flex-row items-stretch lg:min-h-[calc(100vh-84px)] lg:divide-x lg:divide-slate-200">
+            <div className="flex-1 min-w-0 w-full">
+              <PizarraView
+                ambulances={activeAmbulances}
+                workOrders={activeWorkOrders}
+                checklists={activeChecklists}
+                preventiveSchedules={activePreventiveSchedules}
+                workshops={activeWorkshops}
+                spareParts={activeSpareParts}
+                initialSelectedAmbulanceId={qrSelectedAmbId}
+                compactColumns={dockedBoardOpen}
+                onNavigateToUnitTab={(tab, ambId) => {
+                  setQrSelectedAmbId(ambId);
+                  if (tab === 'preventive') {
+                    setActiveTab('fleet');
+                    setFleetSubTab(
+                      currentRole === 'Encargado' ? 'preventive' : 'vehicles'
+                    );
+                  } else if (
+                    currentRole === 'Operador' &&
+                    tab === 'workorders'
+                  ) {
+                    setActiveTab('fleet');
+                    setFleetSubTab('vehicles');
+                  } else {
+                    if (tab === 'workorders') setOrdersSubTab('orders');
+                    if (tab === 'fleet') setFleetSubTab('vehicles');
+                    setActiveTab(tab);
+                  }
+                }}
+                onNavigateToWorkOrder={(woId, ambId) => {
+                  setQrSelectedAmbId(ambId);
+                  setFocusedWorkOrderId(woId);
+                  if (currentRole === 'Operador') {
+                    setActiveTab('fleet');
+                    setFleetSubTab('vehicles');
+                  } else {
+                    setOrdersSubTab('orders');
+                    setActiveTab('workorders');
+                  }
+                }}
+                onUpdateBoardTasks={handleUpdateBoardTasks}
+                onRestockFromPizarra={handleRestockVehiclePart}
+                onSendSelectedBreakdownsToWorkOrder={
+                  handleSendSelectedBreakdownsToWorkOrder
+                }
+                onResolveItemsInPlace={handleResolvePizarraItemsInPlace}
+                onUpdateWorkOrderStatus={handleUpdateWorkOrderStatus}
+                onAddPartToWorkOrder={handleAddPartToWorkOrder}
+                onCloseChecklistReport={handleCloseChecklistReport}
+                onCloseWorkOrder={(woId) =>
+                  handleUpdateWorkOrderStatus(woId, 'Cerrada')
+                }
+                onCloseWorkOrderWithDetails={handleCloseWorkOrderFromPizarra}
+                currentRole={currentRole}
+                onSubmitQuickInspection={(checklistData) => {
+                  handleSubmitChecklist(checklistData, false, {});
+                  const ambTarget = activeAmbulances.find(
+                    (a) => a.id === checklistData.ambulanceId
+                  );
+                  const faultCount = checklistData.items.filter(
+                    (i) => i.status !== 'OK'
+                  ).length;
+                  logAudit(
+                    'Revisión rápida Pizarra',
+                    ambTarget
+                      ? `${ambTarget.code} (${ambTarget.plate})`
+                      : checklistData.ambulanceId,
+                    faultCount === 0
+                      ? 'Todo OK'
+                      : `${faultCount} incidencia(s) enviadas a Pizarra`
+                  );
+                }}
+                sharedBoardNotices={sharedBoard}
+                onSendUnitToSharedBoard={handleSendUnitToSharedBoard}
+                onOpenSharedBoardForUnit={(ambCode) => {
+                  setBoardSearchFilter(ambCode);
+                  setActiveTab('board');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                closedReports={closedReports}
+              />
+            </div>
+
+            {/* Columna 3 acoplada en PC (lg+): Tablón Común siempre a la vista */}
+            {dockedBoardOpen && (
+              <aside className="hidden lg:block w-[275px] xl:w-[310px] 2xl:w-[340px] shrink-0 print:hidden">
+                <DockedBoardPanel
+                  mode="docked"
+                  notices={sharedBoard}
+                  ambulances={activeAmbulances}
+                  onAddQuickNotice={handleAddSharedBoardNotice}
+                  onToggleDone={handleToggleSharedBoardDone}
+                  onSelectAmbulance={(ambId) => setQrSelectedAmbId(ambId)}
+                  onOpenFullBoard={() => {
+                    setActiveTab('board');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onClose={() => setDockedBoardOpen(false)}
+                />
+              </aside>
+            )}
+          </div>
+        )}
+
+        {/* Cajón deslizable del Tablón Común en Tablet (md) */}
+        {tabletBoardDrawerOpen && activeTab === 'pizarra' && (
+          <div className="hidden md:flex lg:hidden fixed inset-0 z-50 justify-end print:hidden">
+            <div
+              className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+              onClick={() => setTabletBoardDrawerOpen(false)}
+            />
+            <div className="relative w-80 max-w-[85vw] h-full z-10">
+              <DockedBoardPanel
+                mode="drawer"
+                notices={sharedBoard}
+                ambulances={activeAmbulances}
+                onAddQuickNotice={handleAddSharedBoardNotice}
+                onToggleDone={handleToggleSharedBoardDone}
+                onSelectAmbulance={(ambId) => {
+                  setQrSelectedAmbId(ambId);
+                  setTabletBoardDrawerOpen(false);
+                }}
+                onOpenFullBoard={() => {
+                  setTabletBoardDrawerOpen(false);
+                  setActiveTab('board');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onClose={() => setTabletBoardDrawerOpen(false)}
+              />
+            </div>
+          </div>
         )}
 
         {activeTab === 'board' && (
@@ -5966,6 +6461,8 @@ export function App() {
         activeTab={activeTab}
         currentRole={currentRole}
         criticalCount={criticalUnitsCount}
+        boardPendingCount={sharedBoardPendingCount}
+        boardHasUrgent={sharedBoardHasUrgent}
         openOrdersCount={openOrdersCount}
         onSelectTab={(tab) => {
           if (tab === 'workorders') setOrdersSubTab('orders');
@@ -5975,12 +6472,83 @@ export function App() {
         onOpenMenu={() => setMobileSidebarOpen(true)}
       />
 
+      {/* Barra de estado inferior de lado a lado estilo aplicación de PC (solo lg+) */}
+      <footer className="hidden lg:flex fixed bottom-0 inset-x-0 h-8 px-4 bg-slate-50 text-slate-600 border-t border-slate-200 z-40 items-center justify-between gap-4 text-[11px] print:hidden">
+        <div className="flex items-center gap-4 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowSyncDiagnostics(true)}
+            className="flex items-center gap-1.5 font-bold text-slate-800 hover:text-blue-600 transition shrink-0"
+            title="Abrir diagnóstico de sincronización"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                !isOnline
+                  ? 'bg-amber-500'
+                  : realtimeLive
+                  ? 'bg-emerald-500'
+                  : 'bg-blue-500'
+              }`}
+            />
+            <span>
+              {!isOnline
+                ? 'Sin conexión'
+                : realtimeLive
+                ? 'Firebase En Vivo'
+                : 'Online PWA'}
+            </span>
+          </button>
+          <span className="text-slate-500 truncate">
+            Flota: <strong className="text-slate-900">{activeAmbulances.length}</strong>{' '}
+            ({availableUnitsCount} disp. · {inWorkshopUnitsCount} taller
+            {criticalUnitsCount > 0 ? ` · ${criticalUnitsCount} críticas` : ''})
+          </span>
+          <button
+            type="button"
+            disabled={isCheckingUpdate}
+            onClick={() => void checkAndApplyAppUpdate()}
+            title="Comprobar si hay nueva versión y actualizar la app"
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold transition shrink-0 ${
+              pwaUpdateAvailable
+                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                : 'text-slate-600 hover:text-blue-600 hover:bg-slate-200/70'
+            }`}
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${isCheckingUpdate ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {isCheckingUpdate
+                ? 'Actualizando...'
+                : pwaUpdateAvailable
+                ? 'Nueva versión'
+                : 'Actualizar'}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-3 font-mono text-[10px] text-slate-500 shrink-0">
+          <span>Ctrl+K Buscar</span>
+          <span>1–{navItems.length} Vistas</span>
+          {activeTab === 'pizarra' && (
+            <>
+              <span>↑↓ Coche</span>
+              <span>T Tablón</span>
+            </>
+          )}
+          <span className="text-slate-300">|</span>
+          <span className="font-sans text-[10px] text-slate-500">
+            Creado por <strong className="text-slate-800">Fran Callero</strong>
+          </span>
+        </div>
+      </footer>
+
       {/* Botón flotante global de Copiloto IA (solo tablet/escritorio; en móvil va en la cabecera para no tapar controles) */}
       <button
         type="button"
         onClick={() => setShowAiModal(true)}
         title="Abrir Copiloto IA de Flota"
-        className="hidden md:flex fixed bottom-5 right-5 z-40 px-4 py-3 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden"
+        className="hidden md:flex fixed bottom-5 lg:bottom-11 right-5 z-40 px-4 py-2.5 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold items-center justify-center gap-2 shadow-xl shadow-indigo-950/30 ring-2 ring-white/30 print:hidden"
       >
         <Sparkles className="w-4 h-4" />
         <span>Copiloto IA</span>

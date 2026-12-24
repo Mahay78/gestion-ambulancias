@@ -108,6 +108,228 @@ html.large-text-ui {
 }
 
 /* ============================================================================
+   Modo Pastel suave (descansa la vista en turnos largos de PC, tablet y móvil)
+   ============================================================================ */
+html.pastel-campa {
+  color-scheme: light;
+  background-color: #eef4f7;
+}
+
+html.pastel-campa body {
+  background-color: #eef4f7 !important;
+  color: #243447 !important;
+}
+
+/* Fondo general y marcos de ventana PC en azul niebla pastel */
+html.pastel-campa .bg-slate-50,
+html.pastel-campa .bg-slate-50\/70,
+html.pastel-campa .bg-slate-50\/80,
+html.pastel-campa .bg-slate-50\/95,
+html.pastel-campa .lg\:bg-slate-50\/70 {
+  background-color: #e6eff5 !important;
+}
+
+html.pastel-campa .bg-slate-100 {
+  background-color: #dde8f0 !important;
+}
+
+html.pastel-campa .bg-slate-200,
+html.pastel-campa .hover\:bg-slate-100:hover,
+html.pastel-campa .hover\:bg-slate-200:hover,
+html.pastel-campa .hover\:bg-slate-200\/70:hover {
+  background-color: #d0dfe9 !important;
+}
+
+/* Tarjetas en blanco perla suave (menos deslumbrante que blanco puro) */
+html.pastel-campa .bg-white,
+html.pastel-campa .bg-white\/95,
+html.pastel-campa .bg-white\/90,
+html.pastel-campa .bg-white\/80,
+html.pastel-campa .bg-white\/70 {
+  background-color: #f9fbfc !important;
+}
+
+/* Fondos oscuros (Entrada y Parte Rápido) suavizados a pizarra aterciopelado */
+html.pastel-campa .bg-slate-950 {
+  background-color: #1f2e40 !important;
+}
+
+/* Bordes y divisores pastel */
+html.pastel-campa .border-slate-100,
+html.pastel-campa .border-slate-200,
+html.pastel-campa .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+html.pastel-campa .lg\:divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #cfdde8 !important;
+}
+
+html.pastel-campa .border-slate-300 {
+  border-color: #bccede !important;
+}
+
+/* Textos neutros suaves y legibles */
+html.pastel-campa .text-slate-900,
+html.pastel-campa .text-slate-800 {
+  color: #243447 !important;
+}
+
+html.pastel-campa .text-slate-700,
+html.pastel-campa .text-slate-600 {
+  color: #465c72 !important;
+}
+
+html.pastel-campa .text-slate-500 {
+  color: #667d94 !important;
+}
+
+/* Botones principales y fichas suavizados a paleta pastel profesional (contraste AA) */
+html.pastel-campa .bg-blue-600 {
+  background-color: #5584bc !important;
+}
+html.pastel-campa .bg-blue-700,
+html.pastel-campa .hover\:bg-blue-700:hover {
+  background-color: #4774aa !important;
+}
+html.pastel-campa .border-blue-600 {
+  border-color: #5584bc !important;
+}
+
+html.pastel-campa .bg-indigo-600 {
+  background-color: #6f77bc !important;
+}
+html.pastel-campa .bg-indigo-700,
+html.pastel-campa .hover\:bg-indigo-700:hover {
+  background-color: #5e66aa !important;
+}
+html.pastel-campa .border-indigo-600 {
+  border-color: #6f77bc !important;
+}
+
+html.pastel-campa .bg-emerald-600 {
+  background-color: #489a81 !important;
+}
+html.pastel-campa .bg-emerald-700,
+html.pastel-campa .hover\:bg-emerald-700:hover {
+  background-color: #3c8870 !important;
+}
+html.pastel-campa .border-emerald-600 {
+  border-color: #489a81 !important;
+}
+
+html.pastel-campa .bg-rose-600 {
+  background-color: #c86979 !important;
+}
+html.pastel-campa .bg-rose-700,
+html.pastel-campa .hover\:bg-rose-700:hover {
+  background-color: #b65868 !important;
+}
+
+html.pastel-campa .bg-amber-500,
+html.pastel-campa .bg-amber-600 {
+  background-color: #d0964d !important;
+}
+
+html.pastel-campa .bg-slate-900 {
+  background-color: #3b5068 !important;
+}
+html.pastel-campa .border-slate-900 {
+  border-color: #3b5068 !important;
+}
+
+/* Tintes semánticos pastel suaves */
+html.pastel-campa .bg-blue-50,
+html.pastel-campa .bg-blue-50\/50,
+html.pastel-campa .bg-blue-50\/60,
+html.pastel-campa .bg-blue-50\/80 {
+  background-color: #e4eef9 !important;
+}
+html.pastel-campa .border-blue-200 {
+  border-color: #c2d7ef !important;
+}
+html.pastel-campa .text-blue-700,
+html.pastel-campa .text-blue-800 {
+  color: #355e8f !important;
+}
+
+html.pastel-campa .bg-indigo-50,
+html.pastel-campa .bg-indigo-50\/80 {
+  background-color: #e9eaf9 !important;
+}
+html.pastel-campa .border-indigo-200 {
+  border-color: #cbd0ef !important;
+}
+html.pastel-campa .text-indigo-700,
+html.pastel-campa .text-indigo-800 {
+  color: #4a5296 !important;
+}
+
+html.pastel-campa .bg-emerald-50,
+html.pastel-campa .bg-emerald-50\/80 {
+  background-color: #e4f3ed !important;
+}
+html.pastel-campa .bg-emerald-100 {
+  background-color: #d2ebe1 !important;
+}
+html.pastel-campa .border-emerald-200 {
+  border-color: #b7dfd0 !important;
+}
+html.pastel-campa .text-emerald-700,
+html.pastel-campa .text-emerald-800 {
+  color: #2b6f5a !important;
+}
+
+html.pastel-campa .bg-amber-50,
+html.pastel-campa .bg-amber-50\/20,
+html.pastel-campa .bg-amber-50\/40,
+html.pastel-campa .bg-amber-50\/50,
+html.pastel-campa .bg-amber-50\/60,
+html.pastel-campa .bg-amber-50\/70,
+html.pastel-campa .bg-amber-50\/90 {
+  background-color: #fbf1e3 !important;
+}
+html.pastel-campa .bg-amber-100 {
+  background-color: #f4e2c7 !important;
+}
+html.pastel-campa .border-amber-200,
+html.pastel-campa .border-amber-300 {
+  border-color: #e7caa2 !important;
+}
+html.pastel-campa .text-amber-700,
+html.pastel-campa .text-amber-800,
+html.pastel-campa .text-amber-900 {
+  color: #885b22 !important;
+}
+
+html.pastel-campa .bg-rose-50,
+html.pastel-campa .bg-rose-50\/20,
+html.pastel-campa .bg-rose-50\/40,
+html.pastel-campa .bg-rose-50\/70,
+html.pastel-campa .bg-rose-50\/90 {
+  background-color: #fae9ec !important;
+}
+html.pastel-campa .bg-rose-100 {
+  background-color: #f3d6dc !important;
+}
+html.pastel-campa .border-rose-200,
+html.pastel-campa .border-rose-300 {
+  border-color: #e7bcc5 !important;
+}
+html.pastel-campa .text-rose-700,
+html.pastel-campa .text-rose-800,
+html.pastel-campa .text-rose-900 {
+  color: #933e4e !important;
+}
+
+html.pastel-campa .bg-purple-50 {
+  background-color: #f1eaf9 !important;
+}
+html.pastel-campa .border-purple-200 {
+  border-color: #dacae8 !important;
+}
+html.pastel-campa .text-purple-800 {
+  color: #66468b !important;
+}
+
+/* ============================================================================
    Modo nocturno nativo de campa (sin filter: invert, mantiene cabeceras oscuras
    y colores semafóricos nítidos con rendimiento óptimo en móvil y tablet)
    ============================================================================ */
@@ -125,35 +347,58 @@ html.dark-campa body {
 html.dark-campa .bg-slate-100,
 html.dark-campa .bg-slate-50,
 html.dark-campa .bg-slate-50\/70,
-html.dark-campa .bg-slate-50\/80 {
+html.dark-campa .bg-slate-50\/80,
+html.dark-campa .bg-slate-50\/95,
+html.dark-campa .lg\:bg-slate-50\/70 {
   background-color: #0f172a !important;
 }
 
 html.dark-campa .bg-white,
+html.dark-campa .bg-white\/95,
 html.dark-campa .bg-white\/90,
+html.dark-campa .bg-white\/80,
 html.dark-campa .bg-white\/70 {
   background-color: #162033 !important;
 }
 
-html.dark-campa .bg-slate-200 {
+html.dark-campa .bg-slate-200,
+html.dark-campa .hover\:bg-slate-50:hover,
+html.dark-campa .hover\:bg-slate-100:hover,
+html.dark-campa .hover\:bg-slate-200:hover,
+html.dark-campa .hover\:bg-slate-200\/70:hover,
+html.dark-campa .hover\:bg-white:hover {
   background-color: #1e293b !important;
 }
 
-/* Bordes */
+html.dark-campa .hover\:bg-indigo-50:hover {
+  background-color: rgba(30, 58, 138, 0.5) !important;
+}
+
+html.dark-campa .hover\:bg-rose-50:hover,
+html.dark-campa .hover\:bg-rose-100:hover {
+  background-color: rgba(159, 18, 57, 0.52) !important;
+}
+
+/* Bordes y divisores de paneles */
 html.dark-campa .border-slate-100,
 html.dark-campa .border-slate-200,
-html.dark-campa .border-slate-300 {
+html.dark-campa .border-slate-300,
+html.dark-campa .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+html.dark-campa .lg\:divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
   border-color: #2c3a52 !important;
 }
 
 /* Textos neutros */
 html.dark-campa .text-slate-900,
-html.dark-campa .text-slate-800 {
+html.dark-campa .text-slate-800,
+html.dark-campa .hover\:text-slate-900:hover,
+html.dark-campa .hover\:text-slate-800:hover {
   color: #f1f5f9 !important;
 }
 
 html.dark-campa .text-slate-700,
-html.dark-campa .text-slate-600 {
+html.dark-campa .text-slate-600,
+html.dark-campa .hover\:text-slate-700:hover {
   color: #cbd5e1 !important;
 }
 
@@ -164,14 +409,20 @@ html.dark-campa .text-slate-400 {
 
 /* Tintes semánticos suaves en modo noche (manteniendo contraste alto) */
 html.dark-campa .bg-rose-50,
+html.dark-campa .bg-rose-50\/20,
+html.dark-campa .bg-rose-50\/40,
 html.dark-campa .bg-rose-50\/70,
 html.dark-campa .bg-rose-50\/90 {
   background-color: rgba(136, 19, 55, 0.34) !important;
+}
+html.dark-campa .bg-rose-100 {
+  background-color: rgba(159, 18, 57, 0.48) !important;
 }
 html.dark-campa .border-rose-200,
 html.dark-campa .border-rose-300 {
   border-color: rgba(244, 63, 94, 0.45) !important;
 }
+html.dark-campa .text-rose-700,
 html.dark-campa .text-rose-800,
 html.dark-campa .text-rose-900,
 html.dark-campa .text-rose-950 {
@@ -179,16 +430,22 @@ html.dark-campa .text-rose-950 {
 }
 
 html.dark-campa .bg-amber-50,
+html.dark-campa .bg-amber-50\/20,
+html.dark-campa .bg-amber-50\/40,
 html.dark-campa .bg-amber-50\/50,
 html.dark-campa .bg-amber-50\/60,
 html.dark-campa .bg-amber-50\/70,
 html.dark-campa .bg-amber-50\/90 {
   background-color: rgba(120, 53, 15, 0.34) !important;
 }
+html.dark-campa .bg-amber-100 {
+  background-color: rgba(146, 64, 14, 0.5) !important;
+}
 html.dark-campa .border-amber-200,
 html.dark-campa .border-amber-300 {
   border-color: rgba(245, 158, 11, 0.45) !important;
 }
+html.dark-campa .text-amber-700,
 html.dark-campa .text-amber-800,
 html.dark-campa .text-amber-900,
 html.dark-campa .text-amber-950 {
@@ -199,7 +456,8 @@ html.dark-campa .bg-emerald-50,
 html.dark-campa .bg-emerald-50\/80 {
   background-color: rgba(6, 78, 59, 0.36) !important;
 }
-html.dark-campa .bg-emerald-100 {
+html.dark-campa .bg-emerald-100,
+html.dark-campa .hover\:bg-emerald-100:hover {
   background-color: rgba(6, 95, 70, 0.55) !important;
 }
 html.dark-campa .border-emerald-200,
@@ -223,7 +481,8 @@ html.dark-campa .bg-indigo-50\/80 {
 }
 html.dark-campa .border-blue-200,
 html.dark-campa .border-blue-300,
-html.dark-campa .border-indigo-200 {
+html.dark-campa .border-indigo-200,
+html.dark-campa .border-indigo-300 {
   border-color: rgba(96, 165, 250, 0.45) !important;
 }
 html.dark-campa .text-blue-700,
@@ -231,9 +490,20 @@ html.dark-campa .text-blue-800,
 html.dark-campa .text-blue-900,
 html.dark-campa .text-blue-950,
 html.dark-campa .text-indigo-700,
+html.dark-campa .text-indigo-800,
 html.dark-campa .text-indigo-900,
 html.dark-campa .text-indigo-950 {
   color: #bfdbfe !important;
+}
+
+html.dark-campa .bg-purple-50 {
+  background-color: rgba(88, 28, 135, 0.38) !important;
+}
+html.dark-campa .border-purple-200 {
+  border-color: rgba(192, 132, 252, 0.42) !important;
+}
+html.dark-campa .text-purple-800 {
+  color: #e9d5ff !important;
 }
 
 /* Formularios nativos oscuros */
@@ -257,7 +527,9 @@ html.dark-campa option {
 
 @media print {
   html.dark-campa,
-  html.dark-campa body {
+  html.dark-campa body,
+  html.pastel-campa,
+  html.pastel-campa body {
     background-color: #ffffff !important;
     color: #0f172a !important;
   }
